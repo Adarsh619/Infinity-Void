@@ -1,0 +1,126 @@
+// Package obs owns the gateway's OpenTelemetry metric instruments and the
+// privacy helpers used by access logs. A nil *Metrics is valid: every
+// method is a no-op, so observability stays optional.
+package obs
+
+import (
+	"context"
+	"net/netip"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+)
+
+// Request outcomes: the only values of the "outcome" label.
+const (
+	OutcomeAllowed        = "allowed"
+	OutcomeRateLimited    = "rate_limited"
+	OutcomePreauthLimited = "preauth_limited"
+	OutcomeUnauthorized   = "unauthorized"
+	OutcomeBadRequest     = "bad_request"
+	OutcomeNoRoute        = "no_route"
+	OutcomeLimiterError   = "limiter_error"
+)
+
+// Metrics holds the instruments named in the Phase 2b spec.
+type Metrics struct {
+	requests    metric.Int64Counter
+	limiterDur  metric.Float64Histogram
+	storeErrors metric.Int64Counter
+	failOpen    metric.Int64Counter
+	reloads     metric.Int64Counter
+}
+
+// NewMetrics creates the instruments on mp.
+func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
+	meter := mp.Meter("github.com/Adarsh619/infinity-void")
+	m := &Metrics{}
+	var err error
+	if m.requests, err = meter.Int64Counter("iv_requests_total",
+		metric.WithDescription("Requests by route prefix and outcome.")); err != nil {
+		return nil, err
+	}
+	if m.limiterDur, err = meter.Float64Histogram("iv_limiter_duration_seconds", metric.WithUnit("s"),
+		metric.WithDescription("Route limiter decision latency."),
+		// Seconds: 100µs..1s. The OTel default (0, 5, 10, ...) is useless at ms scale.
+		metric.WithExplicitBucketBoundaries(0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1)); err != nil {
+		return nil, err
+	}
+	if m.storeErrors, err = meter.Int64Counter("iv_store_errors_total",
+		metric.WithDescription("Global (Valkey) limiter errors.")); err != nil {
+		return nil, err
+	}
+	if m.failOpen, err = meter.Int64Counter("iv_fail_open_total",
+		metric.WithDescription("Requests admitted because the store failed and the policy fails open.")); err != nil {
+		return nil, err
+	}
+	if m.reloads, err = meter.Int64Counter("iv_config_reloads_total",
+		metric.WithDescription("Config reload attempts by result.")); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// Request counts one finished request. route is the matched prefix or "none".
+func (m *Metrics) Request(ctx context.Context, route, outcome string) {
+	if m == nil {
+		return
+	}
+	m.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route), attribute.String("outcome", outcome)))
+}
+
+// LimiterDuration records how long the route limiter took to decide.
+func (m *Metrics) LimiterDuration(ctx context.Context, route string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.limiterDur.Record(ctx, d.Seconds(), metric.WithAttributes(attribute.String("route", route)))
+}
+
+// StoreError counts a global limiter (store) error.
+func (m *Metrics) StoreError(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.storeErrors.Add(ctx, 1)
+}
+
+// FailOpen counts a request admitted only because the store failed open.
+func (m *Metrics) FailOpen(ctx context.Context, route string) {
+	if m == nil {
+		return
+	}
+	m.failOpen.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route)))
+}
+
+// Reload counts a config reload attempt.
+func (m *Metrics) Reload(ctx context.Context, ok bool) {
+	if m == nil {
+		return
+	}
+	result := "failure"
+	if ok {
+		result = "success"
+	}
+	m.reloads.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+
+// TruncateIP returns the /24 (IPv4) or /48 (IPv6) network of ip, or
+// "unknown" if ip is not an address. Used so logs never hold a full IP.
+func TruncateIP(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "unknown"
+	}
+	a = a.Unmap()
+	bits := 48
+	if a.Is4() {
+		bits = 24
+	}
+	p, err := a.Prefix(bits)
+	if err != nil {
+		return "unknown"
+	}
+	return p.String()
+}
