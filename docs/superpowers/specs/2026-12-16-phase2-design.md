@@ -12,8 +12,8 @@ Phase 2 is too large for one plan, so it is split into three plans. Each one pro
 
 | Plan | Scope | Status |
 |---|---|---|
-| **2a** | API-key authentication, hashed bucket keys, pre-auth per-IP limit, `api_key` / `tenant` key dimensions | [plan](../plans/2026-12-16-phase2a-auth-and-keys.md) |
-| 2b | Config hot reload (validate, then swap atomically); OpenTelemetry metrics and traces; access logs with truncated IPs | written after 2a merges |
+| **2a** | API-key authentication, hashed bucket keys, pre-auth per-IP limit, `api_key` / `tenant` key dimensions | [plan](../plans/2026-12-16-phase2a-auth-and-keys.md) (done, PRs #8–#12) |
+| **2b** | Config hot reload (validate, then swap atomically); OpenTelemetry metrics and traces; access logs with truncated IPs | [plan](../plans/2026-12-17-phase2b-reload-and-observability.md) |
 | 2c | IETF `RateLimit` headers (switchable); fuzz tests; proxy hardening (502 JSON handler, transport timeouts, X-Forwarded-Proto, strip X-Real-IP); the Phase 1 deferred minors | written after 2b merges |
 
 ## Assumptions (say if any is wrong)
@@ -73,3 +73,45 @@ keys:
 ## Out of scope for 2a
 
 Hot reload, OpenTelemetry, IETF headers, separate local-stage policies, key expiry dates, per-key custom limits, admin API (Phase 4).
+
+## 2b behaviour
+
+### Assumptions (say if any is wrong)
+
+7. **Reload trigger.** Reload runs on **SIGHUP** only, e.g. `docker compose kill -s HUP gateway`. There is no file watcher and no reload API; those are YAGNI until Phase 4.
+8. **What a reload changes.** A reload re-reads `gateway.yaml` **and** `keys.yaml`. It swaps routes, policies, `preauth`, `trusted_proxies`, the key store and `access_log`. `listen`, `valkey_addr`, `store_timeout` and `metrics_listen` need a restart. If one of those changed, the reload still applies everything else and logs `restart required for: <fields>`.
+9. **Reload is all-or-nothing.** The new config and key file are fully validated before anything is swapped. On any error the old handler keeps serving. The error is logged and counted.
+10. **Reload keeps limiter state.** Bucket state, both local and Valkey, survives a reload. A policy that keeps its name keeps its buckets, even if its rate changes.
+11. **Metrics.** The OpenTelemetry metrics SDK feeds a Prometheus exporter, served on a **separate** listener (`metrics_listen`, default off; Compose sets `:9090`) at `/metrics`, with `/healthz` on the same listener. Metrics are never served on the public port.
+12. **Traces are opt-in.** They use OTLP/HTTP and are enabled only when the standard `OTEL_EXPORTER_OTLP_ENDPOINT` variable is set. Otherwise no tracer is installed and the cost is zero.
+13. **Access logs are on by default.** They are one JSON line per request (`access_log: false` turns them off). Client IPs are truncated to /24 (IPv4) or /48 (IPv6). Logs carry the key **id**, never the key, a hash or the full IP.
+
+### Metrics (names are fixed; labels must be low-cardinality)
+
+| Name | Type | Labels |
+|---|---|---|
+| `iv_requests_total` | counter | `route` (path prefix, or `none`), `outcome` |
+| `iv_limiter_duration_seconds` | histogram | `route` |
+| `iv_store_errors_total` | counter | — |
+| `iv_fail_open_total` | counter | `route` |
+| `iv_config_reloads_total` | counter | `result` = `success` \| `failure` |
+
+`outcome` is exactly one of:
+- `allowed`
+- `rate_limited`
+- `preauth_limited`
+- `unauthorized`
+- `bad_request`
+- `no_route`
+- `limiter_error`
+
+### Access log line
+
+Fields: `time`, `msg="request"`, `method`, `path` (no query string), `route`, `status`, `outcome`, `duration_ms`, `client` (truncated IP), `key_id` (only when authenticated).
+
+### Out of scope for 2b
+
+- File watching and a reload HTTP API
+- Per-route metric opt-out
+- Log sampling and log shipping
+- Grafana dashboards (Phase 6)
