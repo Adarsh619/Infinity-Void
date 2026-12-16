@@ -183,6 +183,43 @@ func TestForwardedForNotSpoofable(t *testing.T) {
 	}
 }
 
+// Dot segments and empty segments could match a lenient prefix and then be
+// normalised by the upstream into a stricter route (or outside the prefix).
+func TestNonCanonicalPathRejected(t *testing.T) {
+	a, hits := upstream(t, "A")
+	admin, adminHits := upstream(t, "ADMIN")
+	h := gateway(t, local.New(nil),
+		cfgRoute("/api", a.URL, "ip", "p", 100),
+		cfgRoute("/api/admin", admin.URL, "ip", "q", 100))
+	for _, p := range []string{"/api/x/../admin/delete", "/api//admin/delete", "/api/%2e%2e/internal", "/api/./x"} {
+		if rec := do(h, p); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"bad_path"`) {
+			t.Errorf("%s: got %d %q, want 400 bad_path", p, rec.Code, rec.Body.String())
+		}
+	}
+	if hits.Load()+adminHits.Load() != 0 {
+		t.Fatal("non-canonical path reached an upstream")
+	}
+	if rec := do(h, "/api/x/"); rec.Code != http.StatusOK {
+		t.Fatalf("trailing slash: %d, want 200", rec.Code)
+	}
+}
+
+// A huge header value would become a huge Valkey key.
+func TestHeaderKeyTooLong(t *testing.T) {
+	a, hits := upstream(t, "A")
+	h := gateway(t, local.New(nil), cfgRoute("/api", a.URL, "header:X-API-Key", "p", 10))
+	rec := do(h, "/api", "X-API-Key", strings.Repeat("k", 257))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"api_key_too_long"`) {
+		t.Fatalf("got %d %q, want 400 api_key_too_long", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatal("oversized key reached the upstream")
+	}
+	if rec := do(h, "/api", "X-API-Key", strings.Repeat("k", 256)); rec.Code != http.StatusOK {
+		t.Fatalf("256-byte key: %d, want 200", rec.Code)
+	}
+}
+
 func TestNewRejectsBadConfig(t *testing.T) {
 	if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "::bad", "ip", "p", 1)}}, local.New(nil)); err == nil {
 		t.Fatal("bad upstream: want error")

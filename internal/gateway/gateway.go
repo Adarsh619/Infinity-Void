@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -70,7 +71,14 @@ func (h *handler) newProxy(target *url.URL) *httputil.ReverseProxy {
 	}}
 }
 
+// maxKeyLen caps header-derived keys; they become part of Valkey key names.
+const maxKeyLen = 256
+
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !canonical(r.URL.Path) {
+		writeError(w, http.StatusBadRequest, "bad_path")
+		return
+	}
 	rt := h.match(r.URL.Path)
 	if rt == nil {
 		writeError(w, http.StatusNotFound, "no_route")
@@ -82,6 +90,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		key = r.Header.Get(rt.header)
 		if key == "" {
 			writeError(w, http.StatusUnauthorized, "missing_api_key")
+			return
+		}
+		if len(key) > maxKeyLen {
+			writeError(w, http.StatusBadRequest, "api_key_too_long")
 			return
 		}
 	}
@@ -109,6 +121,17 @@ func (h *handler) match(path string) *route {
 		}
 	}
 	return nil
+}
+
+// canonical reports whether p has no "." / ".." / empty segments. Such paths
+// could match a lenient prefix here and be normalised by the upstream into a
+// stricter route or outside the prefix, so they are rejected, not rewritten.
+func canonical(p string) bool {
+	clean := path.Clean(p)
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		clean += "/"
+	}
+	return clean == p
 }
 
 func writeError(w http.ResponseWriter, status int, code string) {
