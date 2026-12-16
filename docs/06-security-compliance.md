@@ -17,6 +17,13 @@ Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md)
 
 OWASP API Security Top 10 (2023): the project's main job is **API4, Unrestricted Resource Consumption**. Weighted cost (Phase 5) covers bypass by batching, such as GraphQL batching.
 
+## Secrets inventory (names only)
+
+| Secret | What it is | Where it lives | Rotation |
+|---|---|---|---|
+| `IV_KEY_PEPPER` | HMAC pepper for API-key hashes and client-IP bucket names. It must be 32 bytes or more, with no surrounding whitespace. | Environment variable of the gateway and of `ivkey`. Never stored in a file in the repo. Compose has a **dev-only** default. | Rotating it invalidates every key hash: re-mint the keys with `ivkey`, then swap `keys.yaml` and the pepper together. |
+| API keys | Partner credentials | Shown once by `ivkey`. Only their hashes live in `keys.yaml`. | Revoke with `revoked: true`, then mint a new key. |
+
 ## Privacy
 
 | Jurisdiction | What applies | Default we ship |

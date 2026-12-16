@@ -35,8 +35,14 @@ func TestLoadSample(t *testing.T) {
 	if !p.FailOpen || !c.Routes[1].Policy.FailOpen {
 		t.Fatal("FailOpen should default to true")
 	}
-	if c.Routes[1].Key != "header:X-API-Key" || c.Routes[1].Policy.Period != time.Minute {
+	if c.Routes[1].Key != "api_key" || c.Routes[1].Policy.Period != time.Minute {
 		t.Fatalf("route 1 = %+v", c.Routes[1])
+	}
+	if c.APIKeysFile != "/etc/infinity-void/keys.yaml" {
+		t.Fatalf("APIKeysFile = %q", c.APIKeysFile)
+	}
+	if pa := c.Preauth; pa == nil || pa.Name != "preauth-ip" || pa.Rate != 50 || pa.Period != time.Second || pa.Burst != 100 {
+		t.Fatalf("Preauth = %+v", pa)
 	}
 }
 
@@ -144,12 +150,12 @@ func TestLoadAuthKinds(t *testing.T) {
 }
 
 func TestLoadPreauthOptional(t *testing.T) {
-	c, err := Load(sample)
+	c, err := Load(write(t, "valkey_addr: v:6379\nroutes:\n"+validRoute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Preauth != nil || c.APIKeysFile != "" {
-		t.Fatalf("sample: Preauth=%+v APIKeysFile=%q, want unset", c.Preauth, c.APIKeysFile)
+		t.Fatalf("Preauth=%+v APIKeysFile=%q, want unset", c.Preauth, c.APIKeysFile)
 	}
 }
 

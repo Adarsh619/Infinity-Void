@@ -23,6 +23,24 @@ docker compose -f deploy/compose/docker-compose.yml down
 
 Routes and limits are set in [`deploy/compose/gateway.yaml`](deploy/compose/gateway.yaml).
 
+### API keys (`/api/partner`)
+
+The stack ships one **dev-only** key and a dev-only pepper (see `deploy/compose/keys.yaml`):
+
+```powershell
+curl.exe -i -H "X-API-Key: O5HHR6QAIPMS4WIT3QT533IHV5" http://localhost:8080/api/partner   # 200
+curl.exe -i -H "X-API-Key: wrong" http://localhost:8080/api/partner                        # 401 invalid_api_key
+```
+
+To mint your own key, set the pepper first (`IV_KEY_PEPPER`, 32 bytes or more). Generate one with `openssl rand -hex 32`, and put it in `deploy/compose/.env` for Compose; see `.env.example`. Then run:
+
+```powershell
+$env:IV_KEY_PEPPER = "<same value as the gateway>"
+go run ./cmd/ivkey new -id my-app -tenant me   # prints the key once and the keys.yaml entry
+```
+
+Add the printed entry to `keys.yaml` and restart the gateway. Only the HMAC hash is stored; the key itself is never written to disk.
+
 ## Development
 
 ```powershell

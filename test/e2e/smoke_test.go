@@ -61,3 +61,32 @@ func TestPartnerNeedsKey(t *testing.T) {
 		t.Fatalf("status %d, want 401 without X-API-Key", resp.StatusCode)
 	}
 }
+
+// devKey is the DEV-ONLY key in deploy/compose/keys.yaml, minted with the
+// compose default pepper. It grants nothing outside the local stack.
+const devKey = "O5HHR6QAIPMS4WIT3QT533IHV5"
+
+func getWithKey(t *testing.T, key string) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, baseURL()+"/api/partner", nil)
+	req.Header.Set("X-API-Key", key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp
+}
+
+func TestPartnerValidKey(t *testing.T) {
+	if resp := getWithKey(t, devKey); resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d, want 200 with the dev key", resp.StatusCode)
+	}
+}
+
+func TestPartnerUnknownKey(t *testing.T) {
+	if resp := getWithKey(t, "not-a-real-key"); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status %d, want 401 for an unknown key", resp.StatusCode)
+	}
+}
