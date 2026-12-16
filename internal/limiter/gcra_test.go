@@ -67,6 +67,18 @@ func TestGCRACostAboveBurst(t *testing.T) {
 	}
 }
 
+// A huge weight must not overflow int64 and wrap into an "allowed" request.
+func TestGCRAHugeCostDenied(t *testing.T) {
+	p := Policy{Name: "slow", Rate: 1, Period: time.Second, Burst: 10}
+	d, next := GCRA(0, start, p, 9_300_000_000_000)
+	if d.Allowed {
+		t.Fatal("cost 9.3e12 allowed, want denied")
+	}
+	if d.RetryAfter <= 0 || d.Remaining != 0 || next != 0 {
+		t.Fatalf("got RetryAfter=%v Remaining=%d TAT=%d; want >0, 0, 0", d.RetryAfter, d.Remaining, next)
+	}
+}
+
 func TestGCRAResetAfter(t *testing.T) {
 	d, _ := GCRA(0, start, testPolicy, 1)
 	if d.ResetAfter != 100*time.Millisecond {
@@ -88,11 +100,12 @@ func TestPolicyValidate(t *testing.T) {
 		t.Fatalf("valid policy: %v", err)
 	}
 	bad := map[string]Policy{
-		"zero rate":   {Name: "p", Rate: 0, Period: time.Second, Burst: 1},
-		"zero period": {Name: "p", Rate: 1, Period: 0, Burst: 1},
-		"zero burst":  {Name: "p", Rate: 1, Period: time.Second, Burst: 0},
-		"empty name":  {Name: "", Rate: 1, Period: time.Second, Burst: 1},
-		"sub-µs rate": {Name: "p", Rate: 2_000_000, Period: time.Second, Burst: 1},
+		"zero rate":             {Name: "p", Rate: 0, Period: time.Second, Burst: 1},
+		"zero period":           {Name: "p", Rate: 1, Period: 0, Burst: 1},
+		"zero burst":            {Name: "p", Rate: 1, Period: time.Second, Burst: 0},
+		"empty name":            {Name: "", Rate: 1, Period: time.Second, Burst: 1},
+		"sub-µs rate":           {Name: "p", Rate: 2_000_000, Period: time.Second, Burst: 1},
+		"burst overflows int64": {Name: "p", Rate: 1, Period: time.Second, Burst: 10_000_000_000_000},
 	}
 	for name, p := range bad {
 		if err := p.Validate(); err == nil {

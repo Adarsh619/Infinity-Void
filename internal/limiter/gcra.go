@@ -12,6 +12,10 @@ func GCRA(tat, now int64, p Policy, cost int64) (Decision, int64) {
 	if cost <= 0 {
 		cost = 1
 	}
+	if cost > p.Burst {
+		// Can never pass; capping keeps T*cost from overflowing int64.
+		cost = p.Burst + 1
+	}
 	t := p.emissionInterval()
 	tau := t * p.Burst
 	stored := tat

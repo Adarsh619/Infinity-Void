@@ -6,6 +6,7 @@ package limiter
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 )
 
@@ -32,6 +33,9 @@ func (p Policy) Validate() error {
 		return errors.New("policy: burst must be >= 1")
 	case p.emissionInterval() == 0:
 		return errors.New("policy: period/rate must be at least 1µs")
+	case p.Burst+1 > math.MaxInt64/2/p.emissionInterval():
+		// GCRA computes T*(Burst+1) and adds it to a timestamp; keep both far from overflow.
+		return errors.New("policy: burst too large for this rate")
 	}
 	return nil
 }
