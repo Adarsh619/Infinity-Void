@@ -71,14 +71,24 @@ func (h *handler) newProxy(target *url.URL) *httputil.ReverseProxy {
 	}}
 }
 
-// maxKeyLen caps header-derived keys; they become part of Valkey key names.
-const maxKeyLen = 256
+const (
+	// maxKeyLen caps header-derived keys; they become part of Valkey key names.
+	maxKeyLen = 256
+	// maxBodyBytes caps request bodies (STRIDE DoS).
+	// shortcut: one global cap; make it per-route config in Phase 2.
+	maxBodyBytes = 10 << 20
+)
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !canonical(r.URL.Path) {
 		writeError(w, http.StatusBadRequest, "bad_path")
 		return
 	}
+	if r.ContentLength > maxBodyBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes) // also caps chunked bodies
 	rt := h.match(r.URL.Path)
 	if rt == nil {
 		writeError(w, http.StatusNotFound, "no_route")

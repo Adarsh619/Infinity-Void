@@ -54,7 +54,10 @@ Branch protection, pinned dependencies, token permissions, SAST (CodeQL), signed
 | Direct → echo | 1.02 ms | 1.80 ms | 2.73 ms | 8.18 ms | 100% |
 | **Gateway overhead** | **+1.5 ms** | +2.0 ms | **+1.9 ms** | — | — |
 
-- **Against the PRD goal** (p99 overhead ≤ 2 ms): met, but only just.
+- **Against the PRD goal** (p99 overhead ≤ 2 ms): **indicative only, not verified.**
+  - The figure is p99(gateway) − p99(direct), taken from one 30 s run of each target on a laptop. That is not the p99 of the per-request overhead.
+  - The +0.1 ms margin is inside run-to-run noise. The p95 difference (+2.0 ms) being larger than the p99 difference shows how noisy it is.
+  - **To verify:** run several interleaved runs and report a range (Phase 6 benchmarks).
 - **Not yet measured:** the ≥ 30k RPS throughput goal and multi-node accuracy. Phase 6 benchmarks cover both.
 - **Reproduce:**
   ```powershell
