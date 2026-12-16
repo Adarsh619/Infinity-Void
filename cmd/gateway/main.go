@@ -14,6 +14,8 @@ import (
 
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/gateway"
+	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
 	"github.com/Adarsh619/infinity-void/internal/limiter/valkey"
@@ -47,12 +49,31 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	loc := local.New(nil)
 	lim := &limiter.Tiered{Local: loc, Global: valkey.New(client, cfg.StoreTimeout)}
 
-	h, err := gateway.New(cfg, lim)
+	hasher, err := keyhash.FromEnv() // always required: client IPs are hashed too
+	if err != nil {
+		return err
+	}
+	opts := gateway.Options{Hasher: hasher}
+	if cfg.APIKeysFile != "" {
+		if opts.Keys, err = keystore.Load(cfg.APIKeysFile); err != nil {
+			return err
+		}
+	}
+	var pre *local.Local
+	if cfg.Preauth != nil {
+		pre = local.New(nil) // pre-auth is local only; swept below like the main local stage
+		opts.Preauth = pre
+	}
+
+	h, err := gateway.New(cfg, lim, opts)
 	if err != nil {
 		return err
 	}
 
 	go sweep(ctx, loc)
+	if pre != nil {
+		go sweep(ctx, pre) // without this every client IP would stay in memory forever
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,

@@ -37,7 +37,7 @@ func cfgRoute(prefix, upstreamURL, key, policyName string, burst int64) config.R
 
 func gateway(t *testing.T, l limiter.Limiter, routes ...config.Route) http.Handler {
 	t.Helper()
-	h, err := New(&config.Config{Routes: routes}, l)
+	h, err := New(&config.Config{Routes: routes}, l, Options{Hasher: testHasher})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,20 +260,10 @@ type zeros struct{}
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
 func TestNewRejectsBadConfig(t *testing.T) {
-	if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "::bad", "ip", "p", 1)}}, local.New(nil)); err == nil {
+	if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "::bad", "ip", "p", 1)}}, local.New(nil), Options{Hasher: testHasher}); err == nil {
 		t.Fatal("bad upstream: want error")
 	}
-	if _, err := New(&config.Config{TrustedProxies: []string{"nope"}}, local.New(nil)); err == nil {
+	if _, err := New(&config.Config{TrustedProxies: []string{"nope"}}, local.New(nil), Options{Hasher: testHasher}); err == nil {
 		t.Fatal("bad trusted proxy: want error")
-	}
-}
-
-// api_key/tenant routes need the auth wiring of Phase 2a Task 4; until then
-// New must refuse them instead of treating "api_key" as a header name.
-func TestNewRejectsUnsupportedKeyKinds(t *testing.T) {
-	for _, k := range []string{"api_key", "tenant"} {
-		if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "http://up:80", k, "p", 1)}}, local.New(nil)); err == nil {
-			t.Errorf("key %q: New() = nil error, want error", k)
-		}
 	}
 }
