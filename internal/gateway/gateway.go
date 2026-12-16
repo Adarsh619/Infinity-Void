@@ -45,6 +45,10 @@ func New(cfg *config.Config, l limiter.Limiter) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gateway: route %s: %w", rc.PathPrefix, err)
 		}
+		if rc.Key == "api_key" || rc.Key == "tenant" {
+			// shortcut: auth-keyed routes need Phase 2a Task 4; refuse rather than misread the key.
+			return nil, fmt.Errorf("gateway: route %s: key %q is not supported yet", rc.PathPrefix, rc.Key)
+		}
 		header, _ := strings.CutPrefix(rc.Key, "header:")
 		if rc.Key == "ip" {
 			header = ""

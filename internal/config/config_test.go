@@ -110,3 +110,59 @@ func write(t *testing.T, content string) string {
 	}
 	return p
 }
+
+const authRoutes = `
+valkey_addr: v:6379
+api_keys_file: /etc/infinity-void/keys.yaml
+preauth: {name: preauth-ip, rate: 50, period: 1s, burst: 100}
+routes:
+  - path_prefix: /partner
+    upstream: http://up:80
+    key: api_key
+    policy: {name: per-key, rate: 1, period: 1s, burst: 1}
+  - path_prefix: /tenant
+    upstream: http://up:80
+    key: tenant
+    policy: {name: per-tenant, rate: 1, period: 1s, burst: 1}
+`
+
+func TestLoadAuthKinds(t *testing.T) {
+	c, err := Load(write(t, authRoutes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.APIKeysFile != "/etc/infinity-void/keys.yaml" {
+		t.Fatalf("APIKeysFile = %q", c.APIKeysFile)
+	}
+	if c.Routes[0].Key != "api_key" || c.Routes[1].Key != "tenant" {
+		t.Fatalf("keys = %q, %q", c.Routes[0].Key, c.Routes[1].Key)
+	}
+	p := c.Preauth
+	if p == nil || p.Name != "preauth-ip" || p.Rate != 50 || p.Period != time.Second || p.Burst != 100 {
+		t.Fatalf("Preauth = %+v", p)
+	}
+}
+
+func TestLoadPreauthOptional(t *testing.T) {
+	c, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Preauth != nil || c.APIKeysFile != "" {
+		t.Fatalf("sample: Preauth=%+v APIKeysFile=%q, want unset", c.Preauth, c.APIKeysFile)
+	}
+}
+
+func TestLoadRejectsAuthConfig(t *testing.T) {
+	cases := map[string]string{
+		"api_key without key file": strings.Replace(authRoutes, "api_keys_file: /etc/infinity-void/keys.yaml\n", "", 1),
+		"preauth rate 0":           strings.Replace(authRoutes, "rate: 50,", "rate: 0,", 1),
+		"preauth name clashes":     strings.Replace(authRoutes, "name: preauth-ip", "name: per-key", 1),
+		"preauth unknown field":    strings.Replace(authRoutes, "burst: 100}", "burst: 100, scope: global}", 1),
+	}
+	for name, yml := range cases {
+		if _, err := Load(write(t, yml)); err == nil {
+			t.Errorf("%s: Load() = nil error, want error", name)
+		}
+	}
+}

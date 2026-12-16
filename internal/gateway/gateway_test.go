@@ -267,3 +267,13 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		t.Fatal("bad trusted proxy: want error")
 	}
 }
+
+// api_key/tenant routes need the auth wiring of Phase 2a Task 4; until then
+// New must refuse them instead of treating "api_key" as a header name.
+func TestNewRejectsUnsupportedKeyKinds(t *testing.T) {
+	for _, k := range []string{"api_key", "tenant"} {
+		if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "http://up:80", k, "p", 1)}}, local.New(nil)); err == nil {
+			t.Errorf("key %q: New() = nil error, want error", k)
+		}
+	}
+}
