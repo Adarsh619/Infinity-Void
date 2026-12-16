@@ -63,7 +63,24 @@ func TestFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("IV_KEY_PEPPER", string(pepper))
-	if h, err := FromEnv(); err != nil || h == nil {
-		t.Fatalf("valid env: h=%v err=%v", h, err)
+	h, err := FromEnv()
+	if err != nil {
+		t.Fatalf("valid env: %v", err)
+	}
+	// FromEnv must hash with the value exactly as given (same vector as New).
+	if got := h.Sum("hello"); got != "db68b47b63c2397eac785025b1c9c2103ae06c28998234a783b3eb6453d1ad70" {
+		t.Fatalf("FromEnv Sum(hello) = %s", got)
+	}
+}
+
+// A stray "\r" (CRLF .env file) or "\n" would silently change every hash
+// and lock out every key, so whitespace around the pepper is an error.
+func TestFromEnvRejectsWhitespace(t *testing.T) {
+	for _, v := range []string{string(pepper) + "\n", string(pepper) + "\r", " " + string(pepper)} {
+		t.Setenv("IV_KEY_PEPPER", v)
+		_, err := FromEnv()
+		if err == nil || !strings.Contains(err.Error(), "IV_KEY_PEPPER") || strings.Contains(err.Error(), string(pepper)) {
+			t.Errorf("pepper %q: err = %v, want whitespace error naming the variable without its value", v, err)
+		}
 	}
 }

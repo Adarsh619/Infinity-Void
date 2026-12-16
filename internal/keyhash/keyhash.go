@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // EnvVar is the environment variable holding the pepper.
@@ -35,6 +36,10 @@ func FromEnv() (*Hasher, error) {
 	v := os.Getenv(EnvVar)
 	if v == "" {
 		return nil, errors.New(EnvVar + " is not set")
+	}
+	// Rejected, not trimmed: a stray CR/LF would silently change every hash.
+	if v != strings.TrimSpace(v) {
+		return nil, errors.New(EnvVar + " has leading or trailing whitespace (check for a CRLF .env file)")
 	}
 	h, err := New([]byte(v))
 	if err != nil {
