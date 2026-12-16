@@ -22,14 +22,18 @@ type Config struct {
 	ValkeyAddr     string
 	StoreTimeout   time.Duration
 	TrustedProxies []string // CIDRs whose X-Forwarded-For is trusted
-	Routes         []Route
+	APIKeysFile    string   // hashed API keys; required by api_key/tenant routes
+	// Preauth, if set, is a local-only per-IP limit applied before routing
+	// and authentication (FailOpen is irrelevant: it never touches the store).
+	Preauth *limiter.Policy
+	Routes  []Route
 }
 
 // Route maps a path prefix to an upstream and the limit applied to it.
 type Route struct {
 	PathPrefix string
 	Upstream   string
-	Key        string // "ip" or "header:<Name>"
+	Key        string // "ip", "api_key", "tenant" or "header:<Name>"
 	Policy     limiter.Policy
 }
 
@@ -45,6 +49,8 @@ type fileConfig struct {
 	ValkeyAddr     string        `yaml:"valkey_addr"`
 	StoreTimeout   time.Duration `yaml:"store_timeout"`
 	TrustedProxies []string      `yaml:"trusted_proxies"`
+	APIKeysFile    string        `yaml:"api_keys_file"`
+	Preauth        *filePolicy   `yaml:"preauth"`
 	Routes         []fileRoute   `yaml:"routes"`
 }
 
@@ -81,6 +87,12 @@ func Load(path string) (*Config, error) {
 		ValkeyAddr:     f.ValkeyAddr,
 		StoreTimeout:   f.StoreTimeout,
 		TrustedProxies: f.TrustedProxies,
+		APIKeysFile:    f.APIKeysFile,
+	}
+	if f.Preauth != nil {
+		c.Preauth = &limiter.Policy{
+			Name: f.Preauth.Name, Rate: f.Preauth.Rate, Period: f.Preauth.Period, Burst: f.Preauth.Burst,
+		}
 	}
 	if c.Listen == "" {
 		c.Listen = defaultListen
@@ -126,6 +138,12 @@ func (c *Config) validate() error {
 	}
 	seen := map[string]bool{}
 	names := map[string]bool{} // policy name = bucket namespace; sharing it would share buckets
+	if c.Preauth != nil {
+		if err := c.Preauth.Validate(); err != nil {
+			return fmt.Errorf("preauth: %w", err)
+		}
+		names[c.Preauth.Name] = true
+	}
 	for i, r := range c.Routes {
 		if names[r.Policy.Name] {
 			return fmt.Errorf("routes[%d]: duplicate policy name %q", i, r.Policy.Name)
@@ -143,9 +161,14 @@ func (c *Config) validate() error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return fmt.Errorf("routes[%d]: upstream %q must be an http(s) URL with a host", i, r.Upstream)
 		}
-		name, isHeader := strings.CutPrefix(r.Key, "header:")
-		if r.Key != "ip" && (!isHeader || name == "") {
-			return fmt.Errorf(`routes[%d]: key %q must be "ip" or "header:<Name>"`, i, r.Key)
+		switch name, isHeader := strings.CutPrefix(r.Key, "header:"); {
+		case r.Key == "ip", isHeader && name != "":
+		case r.Key == "api_key", r.Key == "tenant":
+			if c.APIKeysFile == "" {
+				return fmt.Errorf("routes[%d]: key %q requires api_keys_file", i, r.Key)
+			}
+		default:
+			return fmt.Errorf(`routes[%d]: key %q must be "ip", "api_key", "tenant" or "header:<Name>"`, i, r.Key)
 		}
 		if err := r.Policy.Validate(); err != nil {
 			return fmt.Errorf("routes[%d]: %w", i, err)
