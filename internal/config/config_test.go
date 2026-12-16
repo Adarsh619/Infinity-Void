@@ -78,12 +78,16 @@ func TestLoadRejects(t *testing.T) {
 		"cookie key":         "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "key: ip", "key: cookie", 1),
 		"empty header key":   "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "key: ip", `key: "header:"`, 1),
 		"proxy not CIDR":     "valkey_addr: v:6379\ntrusted_proxies: [nope]\nroutes:\n" + validRoute,
-		"duplicate prefix":   "valkey_addr: v:6379\nroutes:\n" + validRoute + validRoute,
-		"prefix without /":   "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: api", 1),
-		"invalid policy":     "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "rate: 1,", "rate: 0,", 1),
-		"no valkey addr":     "routes:\n" + validRoute,
-		"unknown field":      "valkey_addr: v:6379\nlisten_port: 80\nroutes:\n" + validRoute,
-		"negative timeout":   "valkey_addr: v:6379\nstore_timeout: -1ms\nroutes:\n" + validRoute,
+		"duplicate prefix": "valkey_addr: v:6379\nroutes:\n" + validRoute +
+			strings.Replace(validRoute, "name: p,", "name: q,", 1),
+		"prefix without /": "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: api", 1),
+		"invalid policy":   "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "rate: 1,", "rate: 0,", 1),
+		"no valkey addr":   "routes:\n" + validRoute,
+		"unknown field":    "valkey_addr: v:6379\nlisten_port: 80\nroutes:\n" + validRoute,
+		"negative timeout": "valkey_addr: v:6379\nstore_timeout: -1ms\nroutes:\n" + validRoute,
+		// Same policy name = same buckets: one route could drain another's limits.
+		"duplicate policy name": "valkey_addr: v:6379\nroutes:\n" + validRoute +
+			strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /other", 1),
 	}
 	for name, yml := range cases {
 		if _, err := Load(write(t, yml)); err == nil {

@@ -29,7 +29,8 @@ func (t *Tiered) Allow(ctx context.Context, key string, p Policy, cost int64) (D
 		t.OnStoreError(err)
 	}
 	if p.FailOpen {
-		return Decision{Allowed: true, Limit: p.Burst, Remaining: -1}, nil
+		return Decision{Allowed: true, Limit: p.Burst, Remaining: -1}, nil // -1: unknown
 	}
-	return Decision{Allowed: false, RetryAfter: time.Second}, nil
+	// Remaining -1: counters are unknown while the store is down.
+	return Decision{Allowed: false, Limit: p.Burst, Remaining: -1, RetryAfter: time.Second}, nil
 }

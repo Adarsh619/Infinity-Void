@@ -125,7 +125,12 @@ func (c *Config) validate() error {
 		return errors.New("at least one route is required")
 	}
 	seen := map[string]bool{}
+	names := map[string]bool{} // policy name = bucket namespace; sharing it would share buckets
 	for i, r := range c.Routes {
+		if names[r.Policy.Name] {
+			return fmt.Errorf("routes[%d]: duplicate policy name %q", i, r.Policy.Name)
+		}
+		names[r.Policy.Name] = true
 		if !strings.HasPrefix(r.PathPrefix, "/") {
 			return fmt.Errorf("routes[%d]: path_prefix %q must start with /", i, r.PathPrefix)
 		}

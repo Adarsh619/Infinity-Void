@@ -62,6 +62,20 @@ func TestWriteTooMany(t *testing.T) {
 	}
 }
 
+// Fail-closed denial (store down): Retry-After only, no fake counters.
+func TestWriteTooManyUnknownCounters(t *testing.T) {
+	rec := httptest.NewRecorder()
+	WriteTooMany(rec, limiter.Decision{Limit: 10, Remaining: -1, RetryAfter: time.Second})
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "1" {
+		t.Fatalf("status=%d Retry-After=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	for _, k := range []string{"X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"} {
+		if v := rec.Header().Get(k); v != "" {
+			t.Fatalf("%s = %q, want absent", k, v)
+		}
+	}
+}
+
 func TestWriteTooManyRoundsUp(t *testing.T) {
 	rec := httptest.NewRecorder()
 	WriteTooMany(rec, limiter.Decision{RetryAfter: 2100 * time.Millisecond})
