@@ -20,6 +20,9 @@ services:
       context: ../..
     ports:
       - "8080:8080"
+    environment:
+      # DEV ONLY default. Production: set IV_KEY_PEPPER from a secret (openssl rand -hex 32).
+      IV_KEY_PEPPER: ${IV_KEY_PEPPER:-dev-only-pepper-change-me-0123456789}
     volumes:
       - ./gateway.yaml:/etc/infinity-void/gateway.yaml:ro
     depends_on:

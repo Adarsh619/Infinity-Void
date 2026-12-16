@@ -3,7 +3,9 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -15,24 +17,43 @@ import (
 
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/headers"
+	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 )
 
+// Options carries the gateway's dependencies beyond config and limiter.
+type Options struct {
+	Hasher  *keyhash.Hasher // required: hashes keys and client IPs
+	Keys    *keystore.Store // required if any route keys on api_key or tenant
+	Preauth limiter.Limiter // required if cfg.Preauth is set (main passes a local.Local)
+}
+
 type route struct {
 	cfg    config.Route
-	header string // header name when keyed by header; "" means client IP
+	header string // header name when keyed by header:<Name>
 	proxy  *httputil.ReverseProxy
 }
 
 type handler struct {
-	routes  []route // longest prefix first
-	trusted []netip.Prefix
-	lim     limiter.Limiter
+	routes        []route // longest prefix first
+	trusted       []netip.Prefix
+	lim           limiter.Limiter
+	opts          Options
+	preauthPolicy *limiter.Policy
 }
 
+const apiKeyHeader = "X-API-Key"
+
 // New builds the gateway handler for cfg using l to decide each request.
-func New(cfg *config.Config, l limiter.Limiter) (http.Handler, error) {
-	h := &handler{lim: l}
+func New(cfg *config.Config, l limiter.Limiter, o Options) (http.Handler, error) {
+	if o.Hasher == nil {
+		return nil, errors.New("gateway: Options.Hasher is required")
+	}
+	if cfg.Preauth != nil && o.Preauth == nil {
+		return nil, errors.New("gateway: preauth is configured but Options.Preauth is nil")
+	}
+	h := &handler{lim: l, opts: o, preauthPolicy: cfg.Preauth}
 	for _, s := range cfg.TrustedProxies {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -45,14 +66,10 @@ func New(cfg *config.Config, l limiter.Limiter) (http.Handler, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gateway: route %s: %w", rc.PathPrefix, err)
 		}
-		if rc.Key == "api_key" || rc.Key == "tenant" {
-			// shortcut: auth-keyed routes need Phase 2a Task 4; refuse rather than misread the key.
-			return nil, fmt.Errorf("gateway: route %s: key %q is not supported yet", rc.PathPrefix, rc.Key)
+		if (rc.Key == "api_key" || rc.Key == "tenant") && o.Keys == nil {
+			return nil, fmt.Errorf("gateway: route %s: key %q needs Options.Keys", rc.PathPrefix, rc.Key)
 		}
 		header, _ := strings.CutPrefix(rc.Key, "header:")
-		if rc.Key == "ip" {
-			header = ""
-		}
 		h.routes = append(h.routes, route{cfg: rc, header: header, proxy: h.newProxy(target)})
 	}
 	sort.SliceStable(h.routes, func(i, j int) bool {
@@ -72,8 +89,21 @@ func (h *handler) newProxy(target *url.URL) *httputil.ReverseProxy {
 			}
 		}
 		pr.SetXForwarded()
+		// Identity headers come only from the gateway: drop any the client sent,
+		// including "_" spellings that CGI/WSGI/PHP/Rails treat as "-".
+		for k := range pr.Out.Header {
+			if strings.HasPrefix(strings.ReplaceAll(strings.ToLower(k), "_", "-"), "x-iv-") {
+				delete(pr.Out.Header, k)
+			}
+		}
+		if id, ok := pr.In.Context().Value(identityKey{}).(keystore.Key); ok {
+			pr.Out.Header.Set("X-IV-Key-Id", id.ID)
+			pr.Out.Header.Set("X-IV-Tenant", id.Tenant)
+		}
 	}}
 }
+
+type identityKey struct{}
 
 const (
 	// maxKeyLen caps header-derived keys; they become part of Valkey key names.
@@ -93,23 +123,52 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes) // also caps chunked bodies
+
+	ipKey := h.opts.Hasher.Sum(ClientIP(r, h.trusted))
+	// Pre-auth runs before routing so key guessing on any path is counted.
+	if h.preauthPolicy != nil {
+		d, err := h.opts.Preauth.Allow(r.Context(), ipKey, *h.preauthPolicy, 1)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
+			return
+		}
+		if !d.Allowed {
+			headers.WriteTooMany(w, d)
+			return
+		}
+	}
+
 	rt := h.match(r.URL.Path)
 	if rt == nil {
 		writeError(w, http.StatusNotFound, "no_route")
 		return
 	}
 
-	key := ClientIP(r, h.trusted)
-	if rt.header != "" {
-		key = r.Header.Get(rt.header)
-		if key == "" {
+	key := ipKey
+	switch rt.cfg.Key {
+	case "ip":
+	case "api_key", "tenant":
+		id, status, code := h.authenticate(r)
+		if code != "" {
+			writeError(w, status, code)
+			return
+		}
+		key = id.ID
+		if rt.cfg.Key == "tenant" {
+			key = id.Tenant
+		}
+		r = r.WithContext(context.WithValue(r.Context(), identityKey{}, id))
+	default: // header:<Name>
+		v := r.Header.Get(rt.header)
+		if v == "" {
 			writeError(w, http.StatusUnauthorized, "missing_api_key")
 			return
 		}
-		if len(key) > maxKeyLen {
+		if len(v) > maxKeyLen {
 			writeError(w, http.StatusBadRequest, "api_key_too_long")
 			return
 		}
+		key = h.opts.Hasher.Sum(v)
 	}
 
 	d, err := h.lim.Allow(r.Context(), key, rt.cfg.Policy, 1)
@@ -123,6 +182,25 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	headers.WriteLegacy(w.Header(), d)
 	rt.proxy.ServeHTTP(w, r)
+}
+
+// authenticate resolves X-API-Key to a known, active key. On failure it
+// returns the HTTP status and error code to send.
+func (h *handler) authenticate(r *http.Request) (keystore.Key, int, string) {
+	vals := r.Header.Values(apiKeyHeader)
+	switch {
+	case len(vals) > 1:
+		return keystore.Key{}, http.StatusBadRequest, "multiple_api_keys"
+	case len(vals) == 0 || vals[0] == "":
+		return keystore.Key{}, http.StatusUnauthorized, "missing_api_key"
+	case len(vals[0]) > maxKeyLen:
+		return keystore.Key{}, http.StatusBadRequest, "api_key_too_long"
+	}
+	id, ok := h.opts.Keys.Lookup(h.opts.Hasher.Sum(vals[0]))
+	if !ok {
+		return keystore.Key{}, http.StatusUnauthorized, "invalid_api_key"
+	}
+	return id, 0, ""
 }
 
 // match returns the longest route whose prefix matches path on a segment
