@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 )
 
 // Run with: VALKEY_ADDR=localhost:6380 go test -tags=integration ./internal/limiter/valkey/
@@ -18,7 +17,7 @@ func TestValkeyRealBurst(t *testing.T) {
 	if addr == "" {
 		t.Skip("VALKEY_ADDR not set")
 	}
-	c := redis.NewClient(&redis.Options{Addr: addr})
+	c := NewClient(addr)
 	t.Cleanup(func() { _ = c.Close() })
 	if err := c.Ping(context.Background()).Err(); err != nil {
 		t.Fatalf("ping %s: %v", addr, err)

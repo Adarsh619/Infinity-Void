@@ -2,6 +2,7 @@ package valkey
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -96,6 +97,37 @@ func TestValkeyStoreDown(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
 		t.Fatalf("store down: took %v, want < 50ms", elapsed)
+	}
+}
+
+// A server that accepts connections but never answers (paused, overloaded,
+// network blackhole) must still be cut off by the store timeout.
+func TestValkeyStoreHangs(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() }) // hold it open, never reply
+		}
+	}()
+
+	c := NewClient(ln.Addr().String())
+	t.Cleanup(func() { _ = c.Close() })
+	s := New(c, 5*time.Millisecond)
+
+	start := time.Now()
+	if _, err := s.Allow(context.Background(), "k", slow, 1); err == nil {
+		t.Fatal("hung store: want error")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("hung store: took %v, want < 50ms", elapsed)
 	}
 }
 

@@ -23,7 +23,16 @@ type Store struct {
 	script  *redis.Script
 }
 
-// New returns a Store. Every Allow call is bounded by timeout.
+// NewClient returns a client for addr that the Store's timeout can bound.
+// ContextTimeoutEnabled makes socket reads/writes honour the per-call context
+// deadline; without it a server that accepts but never answers blocks each
+// call until ReadTimeout (seconds), not the Store timeout.
+func NewClient(addr string) *redis.Client {
+	return redis.NewClient(&redis.Options{Addr: addr, ContextTimeoutEnabled: true})
+}
+
+// New returns a Store. Every Allow call is bounded by timeout, provided the
+// client has ContextTimeoutEnabled set (use NewClient).
 func New(c redis.UniversalClient, timeout time.Duration) *Store {
 	return &Store{client: c, timeout: timeout, script: redis.NewScript(gcraLua)}
 }
