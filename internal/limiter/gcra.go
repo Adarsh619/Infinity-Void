@@ -9,14 +9,8 @@ import "time"
 // and the TAT to store, which is unchanged when the request is denied.
 // p must be valid (see Policy.Validate).
 func GCRA(tat, now int64, p Policy, cost int64) (Decision, int64) {
-	if cost <= 0 {
-		cost = 1
-	}
-	if cost > p.Burst {
-		// Can never pass; capping keeps T*cost from overflowing int64.
-		cost = p.Burst + 1
-	}
-	t := p.emissionInterval()
+	cost = NormalizeCost(p, cost)
+	t := p.EmissionInterval()
 	tau := t * p.Burst
 	stored := tat
 	if tat < now {
@@ -43,3 +37,16 @@ func GCRA(tat, now int64, p Policy, cost int64) (Decision, int64) {
 }
 
 func micros(us int64) time.Duration { return time.Duration(us) * time.Microsecond }
+
+// NormalizeCost maps cost into [1, Burst+1]: values <= 0 count as 1, and
+// anything above Burst (which can never pass) is capped so T*cost cannot
+// overflow int64. Every store must apply it before running GCRA.
+func NormalizeCost(p Policy, cost int64) int64 {
+	if cost <= 0 {
+		return 1
+	}
+	if cost > p.Burst {
+		return p.Burst + 1
+	}
+	return cost
+}

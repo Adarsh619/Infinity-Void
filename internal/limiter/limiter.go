@@ -31,17 +31,17 @@ func (p Policy) Validate() error {
 		return errors.New("policy: period must be > 0")
 	case p.Burst < 1:
 		return errors.New("policy: burst must be >= 1")
-	case p.emissionInterval() == 0:
+	case p.EmissionInterval() == 0:
 		return errors.New("policy: period/rate must be at least 1µs")
-	case p.Burst+1 > math.MaxInt64/2/p.emissionInterval():
+	case p.Burst+1 > math.MaxInt64/2/p.EmissionInterval():
 		// GCRA computes T*(Burst+1) and adds it to a timestamp; keep both far from overflow.
 		return errors.New("policy: burst too large for this rate")
 	}
 	return nil
 }
 
-// emissionInterval is T: the time one request "costs", in microseconds.
-func (p Policy) emissionInterval() int64 {
+// EmissionInterval is T: the time one request "costs", in microseconds.
+func (p Policy) EmissionInterval() int64 {
 	return p.Period.Microseconds() / p.Rate
 }
 
