@@ -1,0 +1,9 @@
+.git
+.github
+.superpowers
+docs
+reports
+research_notes
+test
+deploy
+*.md

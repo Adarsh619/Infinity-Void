@@ -40,3 +40,27 @@ All workflows set `permissions: contents: read` by default (least privilege) and
 ## Supply-chain hygiene (OpenSSF Scorecard targets)
 
 Branch protection, pinned dependencies, token permissions, SAST (CodeQL), signed releases, `SECURITY.md`, a licence, Dependabot.
+
+## Results
+
+### Phase 1 k6 baseline (16 Dec 2026)
+
+- **Setup:** `test/load/basic.js`, open loop at 500 req/s for 30 s (15,001 requests). Every request uses a fresh API key, so each one takes the full allowed path: local bucket plus the Valkey Lua script.
+- **Environment:** Docker Desktop on the dev laptop (Windows 11). One gateway container, Valkey 8, and `hashicorp/http-echo` as the upstream. k6 runs in the same Compose network.
+
+| Target | p50 | p95 | p99 | max | 200s |
+|---|---|---|---|---|---|
+| Gateway → echo | 2.53 ms | 3.81 ms | 4.64 ms | 10.65 ms | 100% |
+| Direct → echo | 1.02 ms | 1.80 ms | 2.73 ms | 8.18 ms | 100% |
+| **Gateway overhead** | **+1.5 ms** | +2.0 ms | **+1.9 ms** | — | — |
+
+- **Against the PRD goal** (p99 overhead ≤ 2 ms): **indicative only, not verified.**
+  - The figure is p99(gateway) − p99(direct), taken from one 30 s run of each target on a laptop. That is not the p99 of the per-request overhead.
+  - The +0.1 ms margin is inside run-to-run noise. The p95 difference (+2.0 ms) being larger than the p99 difference shows how noisy it is.
+  - **To verify:** run several interleaved runs and report a range (Phase 6 benchmarks).
+- **Not yet measured:** the ≥ 30k RPS throughput goal and multi-node accuracy. Phase 6 benchmarks cover both.
+- **Reproduce:**
+  ```powershell
+  docker compose -f deploy/compose/docker-compose.yml up -d --build
+  Get-Content test/load/basic.js -Raw | docker run --rm -i --network infinity-void_default -e BASE_URL=http://gateway:8080 grafana/k6 run -
+  ```

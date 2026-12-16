@@ -220,6 +220,45 @@ func TestHeaderKeyTooLong(t *testing.T) {
 	}
 }
 
+// Bodies are capped: a declared oversize body is rejected before proxying,
+// and an undeclared (chunked) one is cut off at the cap.
+func TestBodyTooLarge(t *testing.T) {
+	a, hits := upstream(t, "A")
+	h := gateway(t, local.New(nil), cfgRoute("/api", a.URL, "ip", "p", 10))
+	r := httptest.NewRequest(http.MethodPost, "/api", strings.NewReader("x"))
+	r.RemoteAddr = "203.0.113.9:1234"
+	r.ContentLength = maxBodyBytes + 1
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), `"body_too_large"`) {
+		t.Fatalf("got %d %q, want 413 body_too_large", rec.Code, rec.Body.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatal("oversized body reached the upstream")
+	}
+}
+
+func TestChunkedBodyCapped(t *testing.T) {
+	var got atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		got.Store(n)
+	}))
+	t.Cleanup(s.Close)
+	h := gateway(t, local.New(nil), cfgRoute("/api", s.URL, "ip", "p", 10))
+	r := httptest.NewRequest(http.MethodPost, "/api", io.LimitReader(zeros{}, maxBodyBytes+1024))
+	r.RemoteAddr = "203.0.113.9:1234"
+	r.ContentLength = -1 // unknown length, like a chunked upload
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if got.Load() > maxBodyBytes {
+		t.Fatalf("upstream received %d bytes, want <= %d", got.Load(), maxBodyBytes)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
 func TestNewRejectsBadConfig(t *testing.T) {
 	if _, err := New(&config.Config{Routes: []config.Route{cfgRoute("/api", "::bad", "ip", "p", 1)}}, local.New(nil)); err == nil {
 		t.Fatal("bad upstream: want error")
