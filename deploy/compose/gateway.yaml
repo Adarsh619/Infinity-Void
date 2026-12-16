@@ -4,6 +4,10 @@ valkey_addr: "valkey:6379"
 # store_timeout: 5ms        # default
 # Only trust X-Forwarded-For from these peers (CIDRs). Empty = never trust it.
 trusted_proxies: []
+# Hashed API keys (see deploy/compose/keys.yaml; mint with: go run ./cmd/ivkey new -id <id> -tenant <t>).
+api_keys_file: /etc/infinity-void/keys.yaml
+# Cheap local per-IP limit applied before routing and auth (stops key-guessing floods).
+preauth: {name: preauth-ip, rate: 50, period: 1s, burst: 100}
 
 routes:
   # Anonymous traffic, limited per client IP.
@@ -17,10 +21,10 @@ routes:
       burst: 10
       # fail_open: true     # default: admit requests if Valkey is unavailable
 
-  # Partner traffic, limited per API key header.
+  # Partner traffic: X-API-Key must be a known, active key; limited per key.
   - path_prefix: /api/partner
     upstream: http://echo:5678
-    key: "header:X-API-Key"
+    key: api_key
     policy:
       name: partner-per-key
       rate: 100

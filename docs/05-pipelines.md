@@ -59,7 +59,8 @@ Branch protection, pinned dependencies, token permissions, SAST (CodeQL), signed
   - The +0.1 ms margin is inside run-to-run noise. The p95 difference (+2.0 ms) being larger than the p99 difference shows how noisy it is.
   - **To verify:** run several interleaved runs and report a range (Phase 6 benchmarks).
 - **Not yet measured:** the ≥ 30k RPS throughput goal and multi-node accuracy. Phase 6 benchmarks cover both.
-- **Reproduce:**
+- **Since Phase 2a:** `/api/partner` requires a known API key, and a 50/s pre-auth limit applies per IP. As written, `basic.js` (random keys from one IP) now measures the 401/429 paths. The script needs a dedicated bench route before it can be re-run; deferred to Phase 2c.
+- **Reproduce** (Phase 1 setup):
   ```powershell
   docker compose -f deploy/compose/docker-compose.yml up -d --build
   Get-Content test/load/basic.js -Raw | docker run --rm -i --network infinity-void_default -e BASE_URL=http://gateway:8080 grafana/k6 run -

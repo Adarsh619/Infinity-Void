@@ -1,0 +1,9 @@
+# DEV ONLY. Hashes below use the compose default pepper
+# (IV_KEY_PEPPER=dev-only-pepper-change-me-0123456789), so this key works
+# only against the local stack. Never reuse this file or pepper elsewhere.
+#
+# dev key: O5HHR6QAIPMS4WIT3QT533IHV5   (used by test/e2e)
+keys:
+  - id: dev-partner
+    tenant: dev
+    hash: bb9de04f0c2984d7f7b0beb24fe9e7b331528c9612eaf2632b82ca40b51fcad7

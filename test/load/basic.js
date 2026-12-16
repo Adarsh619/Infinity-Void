@@ -1,4 +1,7 @@
 // Open-loop baseline: 500 req/s for 30s.
+// NOTE: written for Phase 1. Since Phase 2a, /api/partner needs a known API key
+// and a 50/s per-IP preauth applies, so this now measures 401/429 paths.
+// Needs a bench route (Phase 2c) before re-running.
 // k6 is run from Docker inside the compose network (no local install needed):
 //   docker run --rm -i --network infinity-void_default -e BASE_URL=http://gateway:8080 grafana/k6 run - < test/load/basic.js
 // Direct-to-upstream comparison (gateway overhead = difference):
@@ -27,8 +30,7 @@ export const options = {
 };
 
 export default function () {
-  // A fresh API key per request: every call takes the full allowed path
-  // (local bucket + Valkey Lua script), never the cheap 429 path.
+  // Phase 1: a fresh key per request took the full allowed path. See the NOTE at the top.
   const res = http.get(`${BASE_URL}/api/partner`, {
     headers: { 'X-API-Key': `bench-${__VU}-${__ITER}` },
   });

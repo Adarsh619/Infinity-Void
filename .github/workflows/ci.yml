@@ -44,7 +44,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       valkey:
-        image: valkey/valkey:8
+        # ECR Public mirror: Docker Hub rate-limits shared GitHub runners (429 on pull).
+        image: public.ecr.aws/valkey/valkey:8
         ports: ["6379:6379"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
