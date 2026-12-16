@@ -2,6 +2,8 @@ module github.com/Adarsh619/infinity-void
 
 go 1.27
 
+toolchain go1.27.5
+
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/redis/go-redis/v9 v9.24.1
