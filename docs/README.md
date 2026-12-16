@@ -11,6 +11,7 @@ Draft design set, 16 Dec 2026. Read in order:
 | 05 | [Pipelines](05-pipelines.md) | CI gates, signed releases, test pyramid |
 | 06 | [Security & compliance](06-security-compliance.md) | STRIDE, privacy defaults, licence, CRA/AI Act |
 
+- **Run it:** see the Quick start in the [root README](../README.md#quick-start)
 - **Start here:** [Step 1: Go setup, Go basics, repo foundation](guides/step-1-go-setup-and-foundation.md)
 - **Plan:** [Phase 1: engine + gateway](superpowers/plans/2026-12-16-phase1-engine-and-gateway.md)
 - **Research:** [full report](../reports/Distributed%20rate%20limiter%20gateway%20design.md), with raw notes in [`research_notes/`](../research_notes/)

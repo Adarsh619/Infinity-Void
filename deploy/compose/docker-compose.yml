@@ -1,0 +1,29 @@
+# Local stack: docker compose -f deploy/compose/docker-compose.yml up -d --build
+name: infinity-void
+
+services:
+  valkey:
+    image: valkey/valkey:8
+    # No published port: only the gateway can reach Valkey (internal network).
+    healthcheck:
+      test: ["CMD", "valkey-cli", "PING"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  echo:
+    image: hashicorp/http-echo
+    command: ["-text=ok"] # listens on :5678
+
+  gateway:
+    build:
+      context: ../..
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./gateway.yaml:/etc/infinity-void/gateway.yaml:ro
+    depends_on:
+      valkey:
+        condition: service_healthy
+      echo:
+        condition: service_started
