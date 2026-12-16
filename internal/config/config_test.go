@@ -1,0 +1,108 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const sample = "../../deploy/compose/gateway.yaml"
+
+func TestLoadSample(t *testing.T) {
+	c, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Routes) != 2 {
+		t.Fatalf("routes = %d, want 2", len(c.Routes))
+	}
+	if c.Listen != ":8080" || c.ValkeyAddr != "valkey:6379" {
+		t.Fatalf("listen=%q valkey=%q", c.Listen, c.ValkeyAddr)
+	}
+	if c.StoreTimeout != 5*time.Millisecond {
+		t.Fatalf("StoreTimeout = %v, want default 5ms", c.StoreTimeout)
+	}
+	r := c.Routes[0]
+	if r.PathPrefix != "/api/echo" || r.Upstream != "http://echo:5678" || r.Key != "ip" {
+		t.Fatalf("route 0 = %+v", r)
+	}
+	p := r.Policy
+	if p.Name != "echo-per-ip" || p.Rate != 10 || p.Period != time.Second || p.Burst != 10 {
+		t.Fatalf("policy 0 = %+v", p)
+	}
+	if !p.FailOpen || !c.Routes[1].Policy.FailOpen {
+		t.Fatal("FailOpen should default to true")
+	}
+	if c.Routes[1].Key != "header:X-API-Key" || c.Routes[1].Policy.Period != time.Minute {
+		t.Fatalf("route 1 = %+v", c.Routes[1])
+	}
+}
+
+const validRoute = `
+  - path_prefix: /api
+    upstream: http://up:80
+    key: ip
+    policy: {name: p, rate: 1, period: 1s, burst: 1}
+`
+
+func TestLoadExplicitValues(t *testing.T) {
+	c, err := Load(write(t, `
+listen: ":9000"
+valkey_addr: "v:6379"
+store_timeout: 20ms
+trusted_proxies: ["10.0.0.0/8"]
+routes:
+  - path_prefix: /api
+    upstream: https://up.example
+    key: ip
+    policy: {name: p, rate: 1, period: 1s, burst: 1, fail_open: false}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Listen != ":9000" || c.StoreTimeout != 20*time.Millisecond || c.Routes[0].Policy.FailOpen {
+		t.Fatalf("got %+v", c)
+	}
+	if len(c.TrustedProxies) != 1 || c.TrustedProxies[0] != "10.0.0.0/8" {
+		t.Fatalf("TrustedProxies = %v", c.TrustedProxies)
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	cases := map[string]string{
+		"no routes":          "valkey_addr: v:6379\nroutes: []\n",
+		"bad upstream":       "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "http://up:80", "::not a url", 1),
+		"upstream no scheme": "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "http://up:80", "up:80", 1),
+		"cookie key":         "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "key: ip", "key: cookie", 1),
+		"empty header key":   "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "key: ip", `key: "header:"`, 1),
+		"proxy not CIDR":     "valkey_addr: v:6379\ntrusted_proxies: [nope]\nroutes:\n" + validRoute,
+		"duplicate prefix":   "valkey_addr: v:6379\nroutes:\n" + validRoute + validRoute,
+		"prefix without /":   "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: api", 1),
+		"invalid policy":     "valkey_addr: v:6379\nroutes:\n" + strings.Replace(validRoute, "rate: 1,", "rate: 0,", 1),
+		"no valkey addr":     "routes:\n" + validRoute,
+		"unknown field":      "valkey_addr: v:6379\nlisten_port: 80\nroutes:\n" + validRoute,
+		"negative timeout":   "valkey_addr: v:6379\nstore_timeout: -1ms\nroutes:\n" + validRoute,
+	}
+	for name, yml := range cases {
+		if _, err := Load(write(t, yml)); err == nil {
+			t.Errorf("%s: Load() = nil error, want error", name)
+		}
+	}
+}
+
+func TestLoadMissingFile(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "nope.yaml")); err == nil {
+		t.Fatal("missing file: want error")
+	}
+}
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "gateway.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}

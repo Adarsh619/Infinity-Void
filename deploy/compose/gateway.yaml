@@ -1,0 +1,28 @@
+# Infinity Void gateway config (Phase 1). Used by docker compose and as a test fixture.
+listen: ":8080"
+valkey_addr: "valkey:6379"
+# store_timeout: 5ms        # default
+# Only trust X-Forwarded-For from these peers (CIDRs). Empty = never trust it.
+trusted_proxies: []
+
+routes:
+  # Anonymous traffic, limited per client IP.
+  - path_prefix: /api/echo
+    upstream: http://echo:5678
+    key: ip
+    policy:
+      name: echo-per-ip
+      rate: 10
+      period: 1s
+      burst: 10
+      # fail_open: true     # default: admit requests if Valkey is unavailable
+
+  # Partner traffic, limited per API key header.
+  - path_prefix: /api/partner
+    upstream: http://echo:5678
+    key: "header:X-API-Key"
+    policy:
+      name: partner-per-key
+      rate: 100
+      period: 1m
+      burst: 20
