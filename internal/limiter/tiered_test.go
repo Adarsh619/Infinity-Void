@@ -80,8 +80,9 @@ func TestTieredFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v, want nil", err)
 	}
-	if d.Allowed || d.RetryAfter != time.Second {
-		t.Fatalf("got %+v, want denied with RetryAfter 1s", d)
+	// Remaining -1 = counters unknown (store down), so no fake X-RateLimit-* values are sent.
+	if want := (Decision{Allowed: false, Limit: p.Burst, Remaining: -1, RetryAfter: time.Second}); d != want {
+		t.Fatalf("got %+v, want %+v", d, want)
 	}
 }
 
