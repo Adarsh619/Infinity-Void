@@ -1,0 +1,19 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+
+# Test output
+*.test
+*.out
+coverage.*
+
+# Local env and editor
+.env
+.env.*
+.idea/
+.vscode/*
+!.vscode/extensions.json
