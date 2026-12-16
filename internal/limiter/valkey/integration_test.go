@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"testing"
 	"time"
-
 )
 
 // Run with: VALKEY_ADDR=localhost:6380 go test -tags=integration ./internal/limiter/valkey/
