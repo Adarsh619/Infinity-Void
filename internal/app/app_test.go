@@ -296,3 +296,15 @@ func TestConcurrentReloads(t *testing.T) {
 		t.Fatalf("reloads success = %d, want 10", n)
 	}
 }
+
+func TestReloadMetricsListenNeedsRestart(t *testing.T) {
+	e := newEnv(t)
+	e.writeConfig(t, "metrics_listen: \":9191\"\n", route("/a", e.upstream, "ip", "pa", 100))
+	restart, err := e.app.Reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(restart, ",") != "metrics_listen" || e.app.Config().MetricsListen != "" {
+		t.Fatalf("restart=%v MetricsListen=%q, want [metrics_listen] and the running value kept", restart, e.app.Config().MetricsListen)
+	}
+}

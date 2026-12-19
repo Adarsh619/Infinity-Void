@@ -73,7 +73,7 @@ func (a *App) Reload() (restartRequired []string, err error) {
 	old := a.cur.Load()
 	restartRequired = restartFields(old, cfg)
 	// The process keeps its startup values for these until restarted.
-	cfg.Listen, cfg.ValkeyAddr, cfg.StoreTimeout = old.Listen, old.ValkeyAddr, old.StoreTimeout
+	cfg.Listen, cfg.ValkeyAddr, cfg.StoreTimeout, cfg.MetricsListen = old.Listen, old.ValkeyAddr, old.StoreTimeout, old.MetricsListen
 
 	a.h.Store(&h)
 	a.cur.Store(cfg)
@@ -117,6 +117,9 @@ func restartFields(old, cur *config.Config) []string {
 	}
 	if old.StoreTimeout != cur.StoreTimeout {
 		f = append(f, "store_timeout")
+	}
+	if old.MetricsListen != cur.MetricsListen {
+		f = append(f, "metrics_listen")
 	}
 	return f
 }

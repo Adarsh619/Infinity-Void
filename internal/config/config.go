@@ -27,7 +27,9 @@ type Config struct {
 	// and authentication (FailOpen is irrelevant: it never touches the store).
 	Preauth   *limiter.Policy
 	AccessLog bool // one JSON line per request (default true)
-	Routes    []Route
+	// MetricsListen serves /metrics and /healthz on a separate listener; "" = off.
+	MetricsListen string
+	Routes        []Route
 }
 
 // Route maps a path prefix to an upstream and the limit applied to it.
@@ -51,6 +53,7 @@ type fileConfig struct {
 	StoreTimeout   time.Duration `yaml:"store_timeout"`
 	TrustedProxies []string      `yaml:"trusted_proxies"`
 	AccessLog      *bool         `yaml:"access_log"` // nil = default true
+	MetricsListen  string        `yaml:"metrics_listen"`
 	APIKeysFile    string        `yaml:"api_keys_file"`
 	Preauth        *filePolicy   `yaml:"preauth"`
 	Routes         []fileRoute   `yaml:"routes"`
@@ -91,6 +94,7 @@ func Load(path string) (*Config, error) {
 		TrustedProxies: f.TrustedProxies,
 		APIKeysFile:    f.APIKeysFile,
 		AccessLog:      f.AccessLog == nil || *f.AccessLog,
+		MetricsListen:  f.MetricsListen,
 	}
 	if f.Preauth != nil {
 		c.Preauth = &limiter.Policy{
@@ -127,6 +131,9 @@ func Load(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if c.ValkeyAddr == "" {
 		return errors.New("valkey_addr is required")
+	}
+	if c.MetricsListen != "" && c.MetricsListen == c.Listen {
+		return errors.New("metrics_listen must differ from listen (metrics never go on the public port)")
 	}
 	if c.StoreTimeout < 0 {
 		return errors.New("store_timeout must be > 0")

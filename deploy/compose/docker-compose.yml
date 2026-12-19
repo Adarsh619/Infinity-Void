@@ -20,6 +20,7 @@ services:
       context: ../..
     ports:
       - "8080:8080"
+      - "127.0.0.1:19090:9090" # metrics_listen; host 19090 (9090 is taken locally), localhost only
     environment:
       # Unset = DEV-ONLY default. Set-but-blank fails startup on purpose. Production: openssl rand -hex 32.
       IV_KEY_PEPPER: ${IV_KEY_PEPPER-dev-only-pepper-change-me-0123456789}

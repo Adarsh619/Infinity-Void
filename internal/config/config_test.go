@@ -189,3 +189,21 @@ func TestLoadAccessLog(t *testing.T) {
 		t.Fatal("access_log: false should load as false")
 	}
 }
+
+func TestLoadMetricsListen(t *testing.T) {
+	c, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MetricsListen != ":9090" {
+		t.Fatalf("MetricsListen = %q, want :9090", c.MetricsListen)
+	}
+	c, err = Load(write(t, "valkey_addr: v:6379\nroutes:\n"+validRoute))
+	if err != nil || c.MetricsListen != "" {
+		t.Fatalf("default MetricsListen = %q err=%v, want off", c.MetricsListen, err)
+	}
+	// Metrics must never share the public port.
+	if _, err := Load(write(t, "valkey_addr: v:6379\nlisten: \":8080\"\nmetrics_listen: \":8080\"\nroutes:\n"+validRoute)); err == nil {
+		t.Fatal("metrics_listen == listen: want error")
+	}
+}

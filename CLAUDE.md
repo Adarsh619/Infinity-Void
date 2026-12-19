@@ -24,11 +24,11 @@ govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 $env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...   # real Valkey
 docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on :8080
-go test -tags=e2e ./test/e2e/                   # needs the compose stack (also checks :9090/metrics)
+go test -tags=e2e ./test/e2e/                   # needs the compose stack (also checks localhost:19090/metrics)
 docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys
 ```
 
-- **Port 6380 locally:** host port 6379 belongs to another project's Redis (`shopsphere-redis-1`). Don't stop it.
+- **Ports 6380 and 19090 locally:** host ports 6379 and 9090 belong to another project (`shopsphere-redis-1`, `shopsphere-s3-1`). Don't stop them. Compose maps metrics to host 19090.
 - **`-race` is CI-only:** there's no gcc on this Windows machine.
 - **Load test:** k6 isn't installed; run it in Docker (see `test/load/basic.js` and `docs/05-pipelines.md` Results).
 
