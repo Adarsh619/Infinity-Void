@@ -53,6 +53,9 @@ func Load(path string) (*Store, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("keystore %s: no keys (file is empty)", path)
+		}
 		return nil, fmt.Errorf("keystore %s: %w", path, err)
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {

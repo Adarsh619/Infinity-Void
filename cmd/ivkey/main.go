@@ -44,5 +44,6 @@ func newEntry(h *keyhash.Hasher, id, tenant string) (key, yamlEntry string, err 
 		return "", "", fmt.Errorf("id and tenant must match [A-Za-z0-9_-]{1,64}")
 	}
 	key = rand.Text() // 26 base32 chars = 128 bits from crypto/rand
-	return key, fmt.Sprintf("  - id: %s\n    tenant: %s\n    hash: %s\n", id, tenant, h.Sum(key)), nil
+	// Quoted: names like "null" or "-" are valid but mean something else in YAML.
+	return key, fmt.Sprintf("  - id: %q\n    tenant: %q\n    hash: %s\n", id, tenant, h.Sum(key)), nil
 }

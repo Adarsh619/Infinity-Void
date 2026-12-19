@@ -207,3 +207,52 @@ func TestLoadMetricsListen(t *testing.T) {
 		t.Fatal("metrics_listen == listen: want error")
 	}
 }
+
+func TestLoadRejectsStrict(t *testing.T) {
+	base := "valkey_addr: v:6379\nroutes:\n"
+	cases := map[string]string{
+		"second YAML document": base + validRoute + "---\nlisten: \":1\"\n",
+		"store_timeout 0":      "store_timeout: 0s\n" + base + validRoute,
+		"prefix //api":         base + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: //api", 1),
+		"prefix with ..":       base + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /api/../x", 1),
+		"prefix with .":        base + strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /api/./x", 1),
+		"upstream no hostname": base + strings.Replace(validRoute, "http://up:80", "http://:80", 1),
+		"upstream userinfo":    base + strings.Replace(validRoute, "http://up:80", "http://u:p@up", 1),
+		"upstream query":       base + strings.Replace(validRoute, "http://up:80", "http://up/?q=1", 1),
+		"upstream fragment":    base + strings.Replace(validRoute, "http://up:80", "http://up/#f", 1),
+		"header name space":    base + strings.Replace(validRoute, "key: ip", `key: "header:X Key"`, 1),
+		"header leading space": base + strings.Replace(validRoute, "key: ip", `key: "header: X-Key"`, 1),
+		"metrics same port":    "listen: \":8080\"\nmetrics_listen: \"0.0.0.0:8080\"\n" + base + validRoute,
+		"listen not host:port": "listen: \"8080\"\n" + base + validRoute,
+		"metrics_listen bad":   "metrics_listen: \"9090\"\n" + base + validRoute,
+		"/api and /api/": base + validRoute +
+			strings.Replace(strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /api/", 1), "name: p,", "name: q,", 1),
+	}
+	for name, yml := range cases {
+		if _, err := Load(write(t, yml)); err == nil {
+			t.Errorf("%s: Load() = nil error, want error", name)
+		}
+	}
+}
+
+func TestPrefixNormalised(t *testing.T) {
+	c, err := Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /api/", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Routes[0].PathPrefix != "/api" {
+		t.Fatalf("PathPrefix = %q, want /api", c.Routes[0].PathPrefix)
+	}
+	c, err = Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "path_prefix: /api", "path_prefix: /", 1)))
+	if err != nil || c.Routes[0].PathPrefix != "/" {
+		t.Fatalf("root prefix: %v %v", c, err)
+	}
+}
+
+func TestLoadAcceptsDistinctListeners(t *testing.T) {
+	for _, m := range []string{"127.0.0.1:9090", ":9090", "[::1]:9091"} {
+		if _, err := Load(write(t, "listen: \":8080\"\nmetrics_listen: \""+m+"\"\nvalkey_addr: v:6379\nroutes:\n"+validRoute)); err != nil {
+			t.Errorf("metrics_listen %q: %v", m, err)
+		}
+	}
+}

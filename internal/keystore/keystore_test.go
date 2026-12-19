@@ -87,3 +87,10 @@ func TestValidName(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadEmptyFile(t *testing.T) {
+	_, err := Load(write(t, ""))
+	if err == nil || !strings.Contains(err.Error(), "no keys") {
+		t.Fatalf("empty file: err = %v, want \"no keys\"", err)
+	}
+}
