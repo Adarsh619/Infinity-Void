@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phase 1 is complete; Phase 2a (API-key auth) is in progress.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1 and 2a (API-key auth) are complete; Phase 2b (hot reload + observability) is finishing, and 2c (IETF headers, hardening, deferred minors) is next.
 
 ## Owner rules
 
@@ -24,7 +24,8 @@ govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 $env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...   # real Valkey
 docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on :8080
-go test -tags=e2e ./test/e2e/                   # needs the compose stack
+go test -tags=e2e ./test/e2e/                   # needs the compose stack (also checks :9090/metrics)
+docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys
 ```
 
 - **Port 6380 locally:** host port 6379 belongs to another project's Redis (`shopsphere-redis-1`). Don't stop it.
@@ -33,14 +34,18 @@ go test -tags=e2e ./test/e2e/                   # needs the compose stack
 
 ## Architecture
 
-The request path, in `internal/gateway/gateway.go` `ServeHTTP`:
+The request path in `internal/gateway/gateway.go`. `ServeHTTP` is a thin wrapper that adds timing, a status-capturing writer and a deferred `observe` (one metric and one access-log line per request). It calls `serve`:
 
-1. Canonical path check (`.`, `..` and empty segments → 400).
-2. Body cap (10 MiB).
-3. Longest-prefix route match.
-4. Key: `ClientIP` (X-Forwarded-For is trusted only from `trusted_proxies` CIDRs) or a header value.
-5. `limiter.Limiter.Allow`.
-6. 429 via `internal/headers`, or `ReverseProxy` to the upstream.
+1. Body cap: `MaxBytesReader`, 10 MiB, wrapped with the server's own writer.
+2. Canonical path check: `.`, `..` and empty segments get a 400.
+3. Pre-auth: an optional local per-IP limit on `HMAC(clientIP)`. It runs before routing.
+4. Longest-prefix route match on segment boundaries. No match returns 404 with route `none`.
+5. Key, by route `key`:
+   - `ip`: `HMAC(ClientIP)`. `X-Forwarded-For` is trusted only from `trusted_proxies`.
+   - `api_key` / `tenant`: authenticates `X-API-Key` against the key store; the bucket is the key id or the tenant.
+   - `header:<Name>`: `HMAC(value)`.
+6. `limiter.Limiter.Allow`: returns 429 via `internal/headers`, or 503 on a limiter error.
+7. `ReverseProxy` to the upstream. Client `X-IV-*` headers are stripped; the gateway sets `X-IV-Key-Id` and `X-IV-Tenant`.
 
 The limiter engine (`internal/limiter`):
 
@@ -54,6 +59,18 @@ Config is loaded by `internal/config`:
 - `gateway.yaml` is decoded strictly (unknown keys are errors) into config-only structs, so the limiter package carries no YAML tags.
 - Policy names must be unique: the name is the bucket namespace.
 
-`cmd/gateway/main.go` wires everything together; the Compose stack is in `deploy/compose/`.
+Phase 2a/2b additions:
+
+- **API keys** (`internal/keyhash`, `internal/keystore`, `cmd/ivkey`): keys are stored and bucketed only as HMAC-SHA-256 with `IV_KEY_PEPPER`, which is always required, including for client-IP hashing. Before auth, a local per-IP `preauth` limit runs. Client-sent `X-IV-*` headers are stripped (including `_` spellings), and the gateway sets `X-IV-Key-Id` and `X-IV-Tenant`.
+- **Observability** (`internal/obs`):
+  - `gateway.ServeHTTP` records exactly one outcome per request, deferred so that it also survives an `ErrAbortHandler` panic.
+  - `route` is the matched prefix or `none`, never the raw request path.
+  - The access log has no key, hash, query string or full IP.
+- **Reload** (`internal/app`):
+  - `app.Reload()` (on SIGHUP) rebuilds config, keys and handler. It swaps them atomically only if all three succeed.
+  - Limiter state lives in `app.Deps` and survives reloads.
+  - `listen`, `valkey_addr`, `store_timeout` and `metrics_listen` need a restart.
+
+`cmd/gateway/main.go` wires everything together: metrics on `metrics_listen`, SIGHUP reload, and opt-in OTLP tracing via `OTEL_EXPORTER_OTLP_ENDPOINT`. The Compose stack is in `deploy/compose/`.
 
 Execution ledgers for plans live in `.superpowers/` (gitignored). They record rulings and deferred minor issues that later plans pick up.
