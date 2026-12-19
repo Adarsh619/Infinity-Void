@@ -25,8 +25,9 @@ type Config struct {
 	APIKeysFile    string   // hashed API keys; required by api_key/tenant routes
 	// Preauth, if set, is a local-only per-IP limit applied before routing
 	// and authentication (FailOpen is irrelevant: it never touches the store).
-	Preauth *limiter.Policy
-	Routes  []Route
+	Preauth   *limiter.Policy
+	AccessLog bool // one JSON line per request (default true)
+	Routes    []Route
 }
 
 // Route maps a path prefix to an upstream and the limit applied to it.
@@ -49,6 +50,7 @@ type fileConfig struct {
 	ValkeyAddr     string        `yaml:"valkey_addr"`
 	StoreTimeout   time.Duration `yaml:"store_timeout"`
 	TrustedProxies []string      `yaml:"trusted_proxies"`
+	AccessLog      *bool         `yaml:"access_log"` // nil = default true
 	APIKeysFile    string        `yaml:"api_keys_file"`
 	Preauth        *filePolicy   `yaml:"preauth"`
 	Routes         []fileRoute   `yaml:"routes"`
@@ -88,6 +90,7 @@ func Load(path string) (*Config, error) {
 		StoreTimeout:   f.StoreTimeout,
 		TrustedProxies: f.TrustedProxies,
 		APIKeysFile:    f.APIKeysFile,
+		AccessLog:      f.AccessLog == nil || *f.AccessLog,
 	}
 	if f.Preauth != nil {
 		c.Preauth = &limiter.Policy{
