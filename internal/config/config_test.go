@@ -172,3 +172,20 @@ func TestLoadRejectsAuthConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAccessLog(t *testing.T) {
+	c, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.AccessLog {
+		t.Fatal("AccessLog should default to true")
+	}
+	c, err = Load(write(t, "valkey_addr: v:6379\naccess_log: false\nroutes:\n"+validRoute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AccessLog {
+		t.Fatal("access_log: false should load as false")
+	}
+}
