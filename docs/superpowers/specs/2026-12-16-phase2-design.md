@@ -13,8 +13,8 @@ Phase 2 is too large for one plan, so it is split into three plans. Each one pro
 | Plan | Scope | Status |
 |---|---|---|
 | **2a** | API-key authentication, hashed bucket keys, pre-auth per-IP limit, `api_key` / `tenant` key dimensions | [plan](../plans/2026-12-16-phase2a-auth-and-keys.md) (done, PRs #8–#12) |
-| **2b** | Config hot reload (validate, then swap atomically); OpenTelemetry metrics and traces; access logs with truncated IPs | [plan](../plans/2026-12-17-phase2b-reload-and-observability.md) |
-| 2c | IETF `RateLimit` headers (switchable); fuzz tests; proxy hardening (502 JSON handler, transport timeouts, X-Forwarded-Proto, strip X-Real-IP); the Phase 1 deferred minors | written after 2b merges |
+| **2b** | Config hot reload (validate, then swap atomically); OpenTelemetry metrics and traces; access logs with truncated IPs | [plan](../plans/2026-12-17-phase2b-reload-and-observability.md) (done, PRs #13–#16) |
+| **2c** | IETF `RateLimit` headers (switchable); fuzz tests; proxy hardening; k6 bench route; deferred minors from Phases 1–2b | [plan](../plans/2026-12-20-phase2c-hardening-and-headers.md) |
 
 ## Assumptions (say if any is wrong)
 
@@ -115,3 +115,38 @@ Fields: `time`, `msg="request"`, `method`, `path` (no query string), `route`, `s
 - Per-route metric opt-out
 - Log sampling and log shipping
 - Grafana dashboards (Phase 6)
+
+## 2c behaviour
+
+### Assumptions (say if any is wrong)
+
+14. **IETF headers follow draft-ietf-httpapi-ratelimit-headers-12 (20 Nov 2026).**
+    - They are switchable with `rate_limit_headers: legacy | ietf | both | none`. The default stays **`legacy`**, so existing clients see no change.
+    - GCRA maps onto the draft's window model as follows:
+
+      ```
+      RateLimit-Policy: "<policy name>";q=<rate>;w=<period seconds, rounded up, ≥1>
+      RateLimit: "<policy name>";a=<remaining>;w=<reset seconds, rounded up>
+      ```
+
+    - On a 429, `a=0` and `Retry-After` takes precedence, as the draft requires.
+    - When the counters are unknown (fail-open or fail-closed), no `RateLimit` field is sent, the same as legacy.
+15. **Policy names are restricted to `^[A-Za-z0-9_.-]{1,64}$`.** This blocks bucket-key collisions through `:`, `}` or NUL, and makes names valid as Structured Field strings. Existing configs already comply.
+16. **Policies that can't be computed accurately are rejected at load.** That covers two cases:
+    - `T*(Burst+1)` would overflow `int64` **nanoseconds**, or exceed 2^53 µs, which the Lua script needs for exact maths.
+    - `period/rate` truncated to whole µs would loosen the limit by more than 1%.
+17. **Proxy hardening:**
+    - An upstream failure gets JSON `502 {"error":"upstream_unavailable"}`, logged through slog.
+    - The upstream transport times out: dial 5s, response headers 30s.
+    - `X-Forwarded-Proto` and `X-Forwarded-Host` are kept only from trusted proxies. `X-Real-IP` from clients is stripped.
+    - Upstream `X-RateLimit-*` and `RateLimit*` headers are dropped, so only the gateway's values reach clients.
+    - `traceparent` is propagated upstream when tracing is on.
+18. **Limiter calls use `context.WithoutCancel`.** A client disconnect must not show up as a store error, and must not spend a token without an outcome. The store's own timeout still bounds each call.
+19. **`/healthz` is liveness only.** It returns 200 whenever the process serves HTTP. Readiness (Valkey reachable) is out of scope until the Phase 4 Helm chart.
+20. **Load tests use a separate bench config** (`deploy/compose/gateway.bench.yaml`, via a Compose override). It has no pre-auth and a high-limit `header:X-Bench-Id` route, so k6 measures the allowed path again.
+
+### Accepted, not fixed (documented instead)
+
+- **The wall clock stepping backwards** can deny keys until the clock catches up. The local stage uses `time.Now`, and Valkey uses the server clock.
+- **OTLP links gRPC packages** into the binary. That's the cost of the official exporter.
+- **`Config()` and the served handler** are separate atomics, which nothing currently observes.
