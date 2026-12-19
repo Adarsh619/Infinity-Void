@@ -8,6 +8,9 @@ trusted_proxies: []
 api_keys_file: /etc/infinity-void/keys.yaml
 # Cheap local per-IP limit applied before routing and auth (stops key-guessing floods).
 preauth: {name: preauth-ip, rate: 50, period: 1s, burst: 100}
+# Prometheus /metrics and /healthz on a separate, internal port (never the public one).
+metrics_listen: ":9090"
+# access_log: true          # default: one JSON line per request, IPs truncated, no keys
 
 routes:
   # Anonymous traffic, limited per client IP.

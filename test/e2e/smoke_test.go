@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,5 +89,51 @@ func TestPartnerValidKey(t *testing.T) {
 func TestPartnerUnknownKey(t *testing.T) {
 	if resp := getWithKey(t, "not-a-real-key"); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("status %d, want 401 for an unknown key", resp.StatusCode)
+	}
+}
+
+func metricsURL() string {
+	if u := os.Getenv("METRICS_URL"); u != "" {
+		return u
+	}
+	return "http://localhost:19090" // compose maps metrics_listen :9090 to host 19090
+}
+
+func TestMetricsExposed(t *testing.T) {
+	getWithKey(t, devKey) // at least one allowed request
+	resp, err := http.Get(metricsURL() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	// Exact series name: catches a doubled suffix such as iv_requests_total_total.
+	found := false
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "iv_requests_total{") && strings.Contains(line, `outcome="allowed"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no iv_requests_total{...outcome=\"allowed\"} series in /metrics:\n%.2000s", body)
+	}
+	h, err := http.Get(metricsURL() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Body.Close()
+	if h.StatusCode != http.StatusOK {
+		t.Fatalf("/healthz status %d", h.StatusCode)
+	}
+}
+
+func TestMetricsNotOnPublicPort(t *testing.T) {
+	resp, err := http.Get(baseURL() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("public /metrics status %d, want 404", resp.StatusCode)
 	}
 }

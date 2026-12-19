@@ -41,6 +41,20 @@ All workflows set `permissions: contents: read` by default (least privilege) and
 
 Branch protection, pinned dependencies, token permissions, SAST (CodeQL), signed releases, `SECURITY.md`, a licence, Dependabot.
 
+## Observability
+
+The metrics are defined in the [Phase 2 spec, "2b behaviour"](superpowers/specs/2026-12-16-phase2-design.md). They are served on `metrics_listen` at `/metrics`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `iv_requests_total` | counter | `route` (matched prefix or `none`), `outcome` |
+| `iv_limiter_duration_seconds` | histogram (100µs to 1s) | `route` |
+| `iv_store_errors_total` | counter | none |
+| `iv_fail_open_total` | counter | `route` |
+| `iv_config_reloads_total` | counter | `result` = `success` or `failure` |
+
+`outcome` is one of `allowed`, `rate_limited`, `preauth_limited`, `unauthorized`, `bad_request`, `no_route` or `limiter_error`. A Valkey outage shows up as `limiter_error` (fail-closed) or `iv_fail_open_total` (fail-open).
+
 ## Results
 
 ### Phase 1 k6 baseline (16 Dec 2026)

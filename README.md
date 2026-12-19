@@ -39,7 +39,20 @@ $env:IV_KEY_PEPPER = "<same value as the gateway>"
 go run ./cmd/ivkey new -id my-app -tenant me   # prints the key once and the keys.yaml entry
 ```
 
-Add the printed entry to `keys.yaml` and restart the gateway. Only the HMAC hash is stored; the key itself is never written to disk.
+Add the printed entry to `keys.yaml` and reload the gateway (SIGHUP, see below); no restart needed. Only the HMAC hash is stored; the key itself is never written to disk.
+
+### Metrics, logs & reload
+
+- **Metrics:** Prometheus metrics are served at `http://localhost:19090/metrics` (container port 9090), with a health check at `/healthz`. Both run on a separate `metrics_listen` port, never the public port.
+- **Access log:** every request gets one JSON line on stdout. Client IPs are truncated to /24 or /48; the log carries the key id but never the key.
+- **Reload without restart:** after editing `gateway.yaml` or `keys.yaml`, run:
+
+  ```powershell
+  docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway
+  ```
+
+  A bad file is rejected and the old config keeps serving. A change to `listen`, `valkey_addr`, `store_timeout` or `metrics_listen` is logged as "restart required" and only takes effect after a restart.
+- **Tracing (optional):** set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://otel-collector:4318`) to export traces over OTLP/HTTP.
 
 ## Development
 

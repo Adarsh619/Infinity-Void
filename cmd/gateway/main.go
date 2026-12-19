@@ -12,13 +12,20 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	promexp "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+
+	"github.com/Adarsh619/infinity-void/internal/app"
 	"github.com/Adarsh619/infinity-void/internal/config"
-	"github.com/Adarsh619/infinity-void/internal/gateway"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
-	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
 	"github.com/Adarsh619/infinity-void/internal/limiter/valkey"
+	"github.com/Adarsh619/infinity-void/internal/obs"
 )
 
 func main() {
@@ -36,7 +43,29 @@ func main() {
 }
 
 func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
+	// Register SIGHUP before any slow startup work: an unhandled SIGHUP would
+	// terminate the process (e.g. a reload sent right after `compose up`).
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	// Restart-only settings come from this first load; app re-reads the rest on reload.
 	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	hasher, err := keyhash.FromEnv() // always required: client IPs are hashed too
+	if err != nil {
+		return err
+	}
+
+	exporter, err := promexp.New()
+	if err != nil {
+		return err
+	}
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter))
+	defer func() { _ = mp.Shutdown(context.Background()) }()
+	metrics, err := obs.NewMetrics(mp)
 	if err != nil {
 		return err
 	}
@@ -46,47 +75,45 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 
 	// shortcut: the local stage reuses the route policy, so it only denies once a key
 	// has spent its whole burst on this node; add a separate local policy in Phase 2.
-	loc := local.New(nil)
-	lim := &limiter.Tiered{Local: loc, Global: valkey.New(client, cfg.StoreTimeout)}
+	loc, pre := local.New(nil), local.New(nil)
+	lim := &limiter.Tiered{
+		Local:        loc,
+		Global:       valkey.New(client, cfg.StoreTimeout),
+		OnStoreError: func(error) { metrics.StoreError(context.Background()) },
+	}
 
-	hasher, err := keyhash.FromEnv() // always required: client IPs are hashed too
+	gw, err := app.New(cfgPath, app.Deps{Limiter: lim, Preauth: pre, Hasher: hasher, Metrics: metrics, Log: log})
 	if err != nil {
 		return err
 	}
-	opts := gateway.Options{Hasher: hasher}
-	if cfg.APIKeysFile != "" {
-		if opts.Keys, err = keystore.Load(cfg.APIKeysFile); err != nil {
+	go sweep(ctx, loc)
+	go sweep(ctx, pre) // without this every client IP would stay in memory forever
+	go reloadOnSIGHUP(ctx, hup, gw, log)
+
+	var handler http.Handler = gw
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" { // tracing is opt-in
+		exp, err := otlptracehttp.New(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	var pre *local.Local
-	if cfg.Preauth != nil {
-		pre = local.New(nil) // pre-auth is local only; swept below like the main local stage
-		opts.Preauth = pre
-	}
-
-	h, err := gateway.New(cfg, lim, opts)
-	if err != nil {
-		return err
+		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp))
+		defer func() { _ = tp.Shutdown(context.Background()) }()       // flushes pending spans
+		handler = obs.TraceHandler(tp, propagation.TraceContext{}, gw) // method + path only, like the access log
+		log.Info("tracing enabled", "exporter", "otlp/http")
 	}
 
-	go sweep(ctx, loc)
-	if pre != nil {
-		go sweep(ctx, pre) // without this every client IP would stay in memory forever
+	servers := []*http.Server{newServer(cfg.Listen, handler)}
+	if cfg.MetricsListen != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", promhttp.Handler())
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+		servers = append(servers, newServer(cfg.MetricsListen, mux))
 	}
-
-	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           h,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+	errc := make(chan error, len(servers))
+	for _, s := range servers {
+		go func() { errc <- s.ListenAndServe() }()
 	}
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("gateway listening", "addr", cfg.Listen, "routes", len(cfg.Routes), "valkey", cfg.ValkeyAddr)
+	log.Info("gateway listening", "addr", cfg.Listen, "metrics", cfg.MetricsListen, "routes", len(cfg.Routes), "valkey", cfg.ValkeyAddr)
 
 	select {
 	case err := <-errc:
@@ -96,10 +123,38 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	log.Info("shutting down", "drain", "10s")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	for _, s := range servers {
+		if err := s.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	return nil
+}
+
+func newServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+}
+
+// reloadOnSIGHUP re-reads gateway.yaml and keys.yaml on every SIGHUP.
+// app.Reload logs and counts success, failure and restart-required fields.
+func reloadOnSIGHUP(ctx context.Context, hup <-chan os.Signal, gw *app.App, log *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			log.Info("SIGHUP: reloading config")
+			_, _ = gw.Reload()
+		}
+	}
 }
 
 // sweep drops idle local buckets every 30s until ctx ends.
