@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
@@ -14,19 +15,23 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/headers"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
 	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
+	"github.com/Adarsh619/infinity-void/internal/obs"
 )
 
 // Options carries the gateway's dependencies beyond config and limiter.
 type Options struct {
-	Hasher  *keyhash.Hasher // required: hashes keys and client IPs
-	Keys    *keystore.Store // required if any route keys on api_key or tenant
-	Preauth limiter.Limiter // required if cfg.Preauth is set (main passes a local.Local)
+	Hasher    *keyhash.Hasher // required: hashes keys and client IPs
+	Keys      *keystore.Store // required if any route keys on api_key or tenant
+	Preauth   limiter.Limiter // required if cfg.Preauth is set (main passes a local.Local)
+	Metrics   *obs.Metrics    // optional; nil = no metrics
+	AccessLog *slog.Logger    // optional; nil = no access log
 }
 
 type route struct {
@@ -114,35 +119,63 @@ const (
 )
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	// MaxBytesReader must get the server's own writer: only that lets it tell
+	// the server to close the connection when the cap is hit.
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes) // also caps chunked bodies
+	sw := &statusWriter{ResponseWriter: w}
+	info := reqInfo{route: "none"}
+	outcome := ""
+	// Deferred so a panic (ReverseProxy aborts with http.ErrAbortHandler when
+	// the upstream dies mid-body) is still counted and logged, then re-raised.
+	defer func() {
+		if outcome == "" {
+			outcome = info.outcome
+		}
+		if outcome != "" {
+			h.observe(r, sw.code(), outcome, info, time.Since(start))
+		}
+	}()
+	outcome = h.serve(sw, r, &info)
+}
+
+// reqInfo is what serve learns about a request for metrics and logs.
+type reqInfo struct {
+	route   string // matched path prefix, or "none"
+	keyID   string // authenticated key id, if any
+	outcome string // set before proxying, for requests that panic mid-proxy
+}
+
+// serve handles one request and returns its outcome (obs.Outcome*).
+func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) string {
 	if !canonical(r.URL.Path) {
 		writeError(w, http.StatusBadRequest, "bad_path")
-		return
+		return obs.OutcomeBadRequest
 	}
 	if r.ContentLength > maxBodyBytes {
 		writeError(w, http.StatusRequestEntityTooLarge, "body_too_large")
-		return
+		return obs.OutcomeBadRequest
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes) // also caps chunked bodies
-
 	ipKey := h.opts.Hasher.Sum(ClientIP(r, h.trusted))
 	// Pre-auth runs before routing so key guessing on any path is counted.
 	if h.preauthPolicy != nil {
 		d, err := h.opts.Preauth.Allow(r.Context(), ipKey, *h.preauthPolicy, 1)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
-			return
+			return obs.OutcomeLimiterError
 		}
 		if !d.Allowed {
 			headers.WriteTooMany(w, d)
-			return
+			return obs.OutcomePreauthLimited
 		}
 	}
 
 	rt := h.match(r.URL.Path)
 	if rt == nil {
 		writeError(w, http.StatusNotFound, "no_route")
-		return
+		return obs.OutcomeNoRoute
 	}
+	info.route = rt.cfg.PathPrefix
 
 	key := ipKey
 	switch rt.cfg.Key {
@@ -151,8 +184,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, status, code := h.authenticate(r)
 		if code != "" {
 			writeError(w, status, code)
-			return
+			if status == http.StatusUnauthorized {
+				return obs.OutcomeUnauthorized
+			}
+			return obs.OutcomeBadRequest
 		}
+		info.keyID = id.ID
 		key = id.ID
 		if rt.cfg.Key == "tenant" {
 			key = id.Tenant
@@ -162,26 +199,88 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		v := r.Header.Get(rt.header)
 		if v == "" {
 			writeError(w, http.StatusUnauthorized, "missing_api_key")
-			return
+			return obs.OutcomeUnauthorized
 		}
 		if len(v) > maxKeyLen {
 			writeError(w, http.StatusBadRequest, "api_key_too_long")
-			return
+			return obs.OutcomeBadRequest
 		}
 		key = h.opts.Hasher.Sum(v)
 	}
 
+	t0 := time.Now()
 	d, err := h.lim.Allow(r.Context(), key, rt.cfg.Policy, 1)
+	h.opts.Metrics.LimiterDuration(r.Context(), info.route, time.Since(t0))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
-		return
+		return obs.OutcomeLimiterError
 	}
 	if !d.Allowed {
 		headers.WriteTooMany(w, d)
-		return
+		if d.Remaining < 0 { // Tiered's marker: store down and the policy fails closed
+			return obs.OutcomeLimiterError
+		}
+		return obs.OutcomeRateLimited
+	}
+	if d.Remaining < 0 { // Tiered admitted without counters: the store failed open
+		h.opts.Metrics.FailOpen(r.Context(), info.route)
 	}
 	headers.WriteLegacy(w.Header(), d)
+	info.outcome = obs.OutcomeAllowed
 	rt.proxy.ServeHTTP(w, r)
+	return obs.OutcomeAllowed
+}
+
+// observe records the request's metric and access log line. The log never
+// holds a key, hash, query string or full client IP.
+func (h *handler) observe(r *http.Request, status int, outcome string, info reqInfo, d time.Duration) {
+	h.opts.Metrics.Request(r.Context(), info.route, outcome)
+	if h.opts.AccessLog == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.String("route", info.route),
+		slog.Int("status", status),
+		slog.String("outcome", outcome),
+		slog.Float64("duration_ms", float64(d.Microseconds())/1000),
+		slog.String("client", obs.TruncateIP(ClientIP(r, h.trusted))),
+	}
+	if info.keyID != "" {
+		attrs = append(attrs, slog.String("key_id", info.keyID))
+	}
+	h.opts.AccessLog.LogAttrs(r.Context(), slog.LevelInfo, "request", attrs...)
+}
+
+// statusWriter records the response status for metrics and logs.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach Flush etc. (ReverseProxy streaming).
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (s *statusWriter) code() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
 }
 
 // authenticate resolves X-API-Key to a known, active key. On failure it
