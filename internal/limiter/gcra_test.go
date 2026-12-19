@@ -1,6 +1,7 @@
 package limiter
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,10 +107,61 @@ func TestPolicyValidate(t *testing.T) {
 		"empty name":            {Name: "", Rate: 1, Period: time.Second, Burst: 1},
 		"sub-µs rate":           {Name: "p", Rate: 2_000_000, Period: time.Second, Burst: 1},
 		"burst overflows int64": {Name: "p", Rate: 1, Period: time.Second, Burst: 10_000_000_000_000},
+		"name with colon":       {Name: "a:b", Rate: 1, Period: time.Second, Burst: 1},
+		"name with brace":       {Name: "a}b", Rate: 1, Period: time.Second, Burst: 1},
+		"name with NUL":         {Name: "a\x00b", Rate: 1, Period: time.Second, Burst: 1},
+		"name with space":       {Name: "a b", Rate: 1, Period: time.Second, Burst: 1},
+		"name too long":         {Name: strings.Repeat("x", 65), Rate: 1, Period: time.Second, Burst: 1},
+		"ns overflow":           {Name: "p", Rate: 1, Period: 8760 * time.Hour, Burst: 400},
+		"beyond 2^53 us":        {Name: "p", Rate: 1, Period: 24 * time.Hour, Burst: 200000},
+		"truncation over 1%":    {Name: "p", Rate: 500001, Period: time.Second, Burst: 1},
 	}
 	for name, p := range bad {
 		if err := p.Validate(); err == nil {
 			t.Errorf("%s: Validate() = nil, want error", name)
 		}
+	}
+	for _, good := range []Policy{
+		{Name: "echo-per-ip", Rate: 10, Period: time.Second, Burst: 10},
+		{Name: "partner.v2", Rate: 100, Period: time.Minute, Burst: 20},
+		{Name: "p", Rate: 3, Period: time.Second, Burst: 1}, // T truncation 1µs of 333333µs
+		{Name: "bench", Rate: 1_000_000, Period: time.Second, Burst: 1_000_000},
+		// Real loss = remainder / whole period: 0.005%, 0.01% and 0.6%, all under 1%.
+		{Name: "p", Rate: 7000, Period: time.Minute, Burst: 1},
+		{Name: "p", Rate: 9999, Period: time.Minute, Burst: 1},
+		{Name: "p", Rate: 7000, Period: time.Second, Burst: 1},
+	} {
+		if err := good.Validate(); err != nil {
+			t.Errorf("%+v: Validate() = %v, want nil", good, err)
+		}
+	}
+}
+
+func TestGCRARefillBoundary(t *testing.T) {
+	var tat int64
+	for range 10 {
+		_, tat = GCRA(tat, start, testPolicy, 1)
+	}
+	if d, _ := GCRA(tat, start+99_999, testPolicy, 1); d.Allowed {
+		t.Fatal("allowed 1µs before the refill")
+	}
+	if d, _ := GCRA(tat, start+100_000, testPolicy, 1); !d.Allowed {
+		t.Fatal("denied exactly at the refill")
+	}
+}
+
+func TestGCRADeniedResetAfter(t *testing.T) {
+	var tat int64
+	for range 10 {
+		_, tat = GCRA(tat, start, testPolicy, 1)
+	}
+	if d, _ := GCRA(tat, start, testPolicy, 1); d.Allowed || d.ResetAfter != time.Second {
+		t.Fatalf("11th: Allowed=%v ResetAfter=%v, want denied with 1s", d.Allowed, d.ResetAfter)
+	}
+}
+
+func TestGCRARemainingWithCost(t *testing.T) {
+	if d, _ := GCRA(0, start, testPolicy, 3); !d.Allowed || d.Remaining != 7 {
+		t.Fatalf("cost 3: Allowed=%v Remaining=%d, want true 7", d.Allowed, d.Remaining)
 	}
 }

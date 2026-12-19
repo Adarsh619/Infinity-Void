@@ -236,7 +236,7 @@ func TestReloadRestartRequired(t *testing.T) {
 func TestHandlerSwapRace(t *testing.T) {
 	e := newEnv(t)
 	// Huge burst: this test is about swaps, not limits (429 would be correct, not a race).
-	e.writeConfig(t, "", route("/a", e.upstream, "ip", "pa", 100_000_000))
+	e.writeConfig(t, "", route("/a", e.upstream, "ip", "pa", 1_000_000))
 	if _, err := e.app.Reload(); err != nil {
 		t.Fatal(err)
 	}
