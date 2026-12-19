@@ -132,3 +132,34 @@ func TestValkeyStoreHangs(t *testing.T) {
 }
 
 var _ limiter.Limiter = (*Store)(nil)
+
+// The Lua script must make exactly the decisions limiter.GCRA makes, and its
+// key TTL must equal ResetAfter (to the ms the PX option can express).
+func TestValkeyMatchesGo(t *testing.T) {
+	s, mr := newStore(t)
+	p := limiter.Policy{Name: "p", Rate: 10, Period: time.Second, Burst: 5}
+	base := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	steps := []struct {
+		at   time.Duration
+		cost int64
+	}{{0, 1}, {0, 2}, {0, 3}, {50 * time.Millisecond, 1}, {150 * time.Millisecond, 1}, {150 * time.Millisecond, 9}, {time.Second, 1}}
+	var tat int64
+	for i, st := range steps {
+		now := base.Add(st.at)
+		mr.SetTime(now)
+		got, err := s.Allow(context.Background(), "k", p, st.cost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, next := limiter.GCRA(tat, now.UnixMicro(), p, st.cost)
+		tat = next
+		if got != want {
+			t.Fatalf("step %d: lua %+v != go %+v", i, got, want)
+		}
+		if got.Allowed {
+			if ttl := mr.TTL("iv:{p:k}"); ttl < want.ResetAfter || ttl > want.ResetAfter+time.Millisecond {
+				t.Fatalf("step %d: TTL %v, want ~%v", i, ttl, want.ResetAfter)
+			}
+		}
+	}
+}

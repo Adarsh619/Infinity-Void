@@ -6,7 +6,9 @@ package limiter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"regexp"
 	"time"
 )
 
@@ -20,11 +22,21 @@ type Policy struct {
 	FailOpen bool // admit requests when the store is unavailable
 }
 
-// Validate reports whether the policy can be enforced.
+// nameRe restricts policy names: they become bucket-key namespaces
+// (":" "}" NUL would collide) and IETF Structured Field strings.
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// maxSpanMicros bounds T*(Burst+1) so Decision durations fit int64 ns
+// (MaxInt64/1000 µs) with headroom, and every TAT the Lua script stores
+// stays below 2^53 µs (exact in float64). Deny-path intermediates at the
+// extreme can exceed 2^53, costing at most ~1µs of RetryAfter precision.
+const maxSpanMicros = math.MaxInt64 / 2000
+
+// Validate reports whether the policy can be enforced exactly.
 func (p Policy) Validate() error {
 	switch {
-	case p.Name == "":
-		return errors.New("policy: name is required")
+	case !nameRe.MatchString(p.Name):
+		return fmt.Errorf("policy: name %q must match %s", p.Name, nameRe)
 	case p.Rate <= 0:
 		return errors.New("policy: rate must be > 0")
 	case p.Period <= 0:
@@ -33,9 +45,11 @@ func (p Policy) Validate() error {
 		return errors.New("policy: burst must be >= 1")
 	case p.EmissionInterval() == 0:
 		return errors.New("policy: period/rate must be at least 1µs")
-	case p.Burst+1 > math.MaxInt64/2/p.EmissionInterval():
-		// GCRA computes T*(Burst+1) and adds it to a timestamp; keep both far from overflow.
-		return errors.New("policy: burst too large for this rate")
+	case p.Burst+1 > maxSpanMicros/p.EmissionInterval():
+		return errors.New("policy: burst too large for this rate (period*burst/rate must stay under ~146 years)")
+	case p.Period.Microseconds()%p.Rate*100 > p.Period.Microseconds():
+		// T is whole µs; the dropped remainder, spread over the period, loosens the real limit.
+		return fmt.Errorf("policy: period/rate is not a whole number of µs within 1%% (rate %d per %v)", p.Rate, p.Period)
 	}
 	return nil
 }

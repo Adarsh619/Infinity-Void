@@ -14,6 +14,6 @@ Draft design set, 16 Dec 2026. Read in order:
 - **Run it:** see the Quick start in the [root README](../README.md#quick-start)
 - **Start here:** [Step 1: Go setup, Go basics, repo foundation](guides/step-1-go-setup-and-foundation.md)
 - **Plan:** [Phase 1: engine + gateway](superpowers/plans/2026-12-16-phase1-engine-and-gateway.md) (done)
-- **Phase 2:** [design spec](superpowers/specs/2026-12-16-phase2-design.md) · [2a plan: API-key auth and hashed keys](superpowers/plans/2026-12-16-phase2a-auth-and-keys.md) (done) · [2b plan: hot reload and observability](superpowers/plans/2026-12-17-phase2b-reload-and-observability.md)
+- **Phase 2:** [design spec](superpowers/specs/2026-12-16-phase2-design.md) · [2a plan: API-key auth and hashed keys](superpowers/plans/2026-12-16-phase2a-auth-and-keys.md) (done) · [2b plan: hot reload and observability](superpowers/plans/2026-12-17-phase2b-reload-and-observability.md) (done) · [2c plan: hardening and IETF headers](superpowers/plans/2026-12-20-phase2c-hardening-and-headers.md)
 - **Research:** [full report](../reports/Distributed%20rate%20limiter%20gateway%20design.md), with raw notes in [`research_notes/`](../research_notes/)
 - **Live tracking (Notion):** the Infinity Void project page, plus the Security, AI Legal and Project Docs checklists filtered by Project = Infinity Void
