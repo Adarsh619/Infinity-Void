@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"go.opentelemetry.io/otel/propagation"
+
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/gateway"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
@@ -26,6 +28,8 @@ type Deps struct {
 	Hasher  *keyhash.Hasher
 	Metrics *obs.Metrics
 	Log     *slog.Logger // reload messages; also the access log when cfg.AccessLog
+	// Propagator injects trace context upstream; nil when tracing is off.
+	Propagator propagation.TextMapPropagator
 }
 
 // App serves the current gateway handler and replaces it on Reload.
@@ -90,7 +94,7 @@ func (a *App) build() (*config.Config, http.Handler, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	opts := gateway.Options{Hasher: a.deps.Hasher, Preauth: a.deps.Preauth, Metrics: a.deps.Metrics}
+	opts := gateway.Options{Hasher: a.deps.Hasher, Preauth: a.deps.Preauth, Metrics: a.deps.Metrics, Propagator: a.deps.Propagator}
 	if cfg.APIKeysFile != "" {
 		if opts.Keys, err = keystore.Load(cfg.APIKeysFile); err != nil {
 			return nil, nil, err

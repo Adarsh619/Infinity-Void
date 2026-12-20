@@ -29,11 +29,10 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) string {
 	}
 	last := peer
 	for i := len(hops) - 1; i >= 0; i-- {
-		addr, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
-		if err != nil {
+		addr, ok := parseRemote(strings.TrimSpace(hops[i]))
+		if !ok {
 			break
 		}
-		addr = addr.Unmap()
 		if !isTrusted(addr, trusted) {
 			return addr.String()
 		}
@@ -51,7 +50,9 @@ func parseRemote(remote string) (netip.Addr, bool) {
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	return addr.Unmap(), true
+	// Zones (fe80::1%eth0) would never match a prefix; host:port XFF entries
+	// are split above.
+	return addr.WithZone("").Unmap(), true
 }
 
 func isTrusted(addr netip.Addr, trusted []netip.Prefix) bool {
