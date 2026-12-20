@@ -32,6 +32,8 @@ curl.exe -i -H "X-API-Key: O5HHR6QAIPMS4WIT3QT533IHV5" http://localhost:8080/api
 curl.exe -i -H "X-API-Key: wrong" http://localhost:8080/api/partner                        # 401 invalid_api_key
 ```
 
+The dev key's hash was made with the dev pepper, so the dev key **stops working once you set a real `IV_KEY_PEPPER`**. Mint new keys with that pepper (below). The gateway logs a WARN at startup while the dev pepper is in use.
+
 To mint your own key, set the pepper first (`IV_KEY_PEPPER`, 32 bytes or more). Generate one with `openssl rand -hex 32`, and put it in `deploy/compose/.env` for Compose; see `.env.example`. Then run:
 
 ```powershell
@@ -43,7 +45,7 @@ Add the printed entry to `keys.yaml` and reload the gateway (SIGHUP, see below);
 
 ### Metrics, logs & reload
 
-- **Metrics:** Prometheus metrics are served at `http://localhost:19090/metrics` (container port 9090), with a health check at `/healthz`. Both run on a separate `metrics_listen` port, never the public port.
+- **Metrics:** Prometheus metrics are served at `http://localhost:19090/metrics` (container port 9090), with a health check at `/healthz`. `/healthz` is **liveness only**: it says the process is up, not that Valkey or the upstreams are reachable. Both run on a separate `metrics_listen` port, never the public port.
 - **Access log:** every request gets one JSON line on stdout. Client IPs are truncated to /24 or /48; the log carries the key id but never the key.
 - **Reload without restart:** after editing `gateway.yaml` or `keys.yaml`, run:
 

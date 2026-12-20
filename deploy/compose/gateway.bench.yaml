@@ -1,0 +1,10 @@
+# Bench config: mounted in place of gateway.yaml by docker-compose.bench.yml.
+# No preauth, and a limit too high to hit, so k6 measures the allowed path
+# (local bucket + Valkey Lua script + proxy), not 401/429s.
+valkey_addr: valkey:6379
+metrics_listen: ":9090"
+routes:
+  - path_prefix: /api/bench
+    upstream: http://echo:5678
+    key: header:X-Bench-Id
+    policy: {name: bench, rate: 1000000, period: 1s, burst: 1000000}
