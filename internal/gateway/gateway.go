@@ -46,6 +46,7 @@ type handler struct {
 	lim           limiter.Limiter
 	opts          Options
 	preauthPolicy *limiter.Policy
+	hdrMode       headers.Mode
 }
 
 const apiKeyHeader = "X-API-Key"
@@ -58,7 +59,10 @@ func New(cfg *config.Config, l limiter.Limiter, o Options) (http.Handler, error)
 	if cfg.Preauth != nil && o.Preauth == nil {
 		return nil, errors.New("gateway: preauth is configured but Options.Preauth is nil")
 	}
-	h := &handler{lim: l, opts: o, preauthPolicy: cfg.Preauth}
+	h := &handler{lim: l, opts: o, preauthPolicy: cfg.Preauth, hdrMode: headers.Mode(cfg.RateLimitHeaders)}
+	if h.hdrMode == "" {
+		h.hdrMode = headers.Legacy
+	}
 	for _, s := range cfg.TrustedProxies {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -165,7 +169,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 			return obs.OutcomeLimiterError
 		}
 		if !d.Allowed {
-			headers.WriteTooMany(w, d)
+			headers.WriteTooMany(w, h.hdrMode, *h.preauthPolicy, d)
 			return obs.OutcomePreauthLimited
 		}
 	}
@@ -216,7 +220,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 		return obs.OutcomeLimiterError
 	}
 	if !d.Allowed {
-		headers.WriteTooMany(w, d)
+		headers.WriteTooMany(w, h.hdrMode, rt.cfg.Policy, d)
 		if d.Remaining < 0 { // Tiered's marker: store down and the policy fails closed
 			return obs.OutcomeLimiterError
 		}
@@ -225,7 +229,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 	if d.Remaining < 0 { // Tiered admitted without counters: the store failed open
 		h.opts.Metrics.FailOpen(r.Context(), info.route)
 	}
-	headers.WriteLegacy(w.Header(), d)
+	headers.Write(w.Header(), h.hdrMode, rt.cfg.Policy, d)
 	info.outcome = obs.OutcomeAllowed
 	rt.proxy.ServeHTTP(w, r)
 	return obs.OutcomeAllowed

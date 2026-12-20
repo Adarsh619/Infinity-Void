@@ -62,6 +62,7 @@ Config is loaded by `internal/config`:
 - `path_prefix` must be a clean absolute path; one trailing slash is trimmed (`/api/` matches as `/api`).
 - `listen` and `metrics_listen` must be `host:port` and must not share a port.
 - `upstream` needs a host and no userinfo, query or fragment. `header:<Name>` must be an RFC 9110 token.
+- `rate_limit_headers` (reloadable): `legacy` (default, `X-RateLimit-*`), `ietf` (`RateLimit` + `RateLimit-Policy`, draft-12, q = Burst, w = time to refill), `both` or `none`. A 429 always has `Retry-After`.
 
 Phase 2a/2b additions:
 

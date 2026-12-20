@@ -256,3 +256,23 @@ func TestLoadAcceptsDistinctListeners(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRateLimitHeaders(t *testing.T) {
+	c, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RateLimitHeaders != "legacy" {
+		t.Fatalf("RateLimitHeaders = %q, want legacy default", c.RateLimitHeaders)
+	}
+	c, err = Load(write(t, "valkey_addr: v:6379\nrate_limit_headers: ietf\nroutes:\n"+validRoute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RateLimitHeaders != "ietf" {
+		t.Fatalf("RateLimitHeaders = %q, want ietf", c.RateLimitHeaders)
+	}
+	if _, err := Load(write(t, "valkey_addr: v:6379\nrate_limit_headers: bogus\nroutes:\n"+validRoute)); err == nil || !strings.Contains(err.Error(), "rate_limit_headers") {
+		t.Fatalf("bogus mode: err = %v", err)
+	}
+}

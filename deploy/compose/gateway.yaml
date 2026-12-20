@@ -11,6 +11,7 @@ preauth: {name: preauth-ip, rate: 50, period: 1s, burst: 100}
 # Prometheus /metrics and /healthz on a separate, internal port (never the public one).
 metrics_listen: ":9090"
 # access_log: true          # default: one JSON line per request, IPs truncated, no keys
+# rate_limit_headers: legacy   # legacy (X-RateLimit-*), ietf (RateLimit + RateLimit-Policy, draft-12), both, none
 
 routes:
   # Anonymous traffic, limited per client IP.

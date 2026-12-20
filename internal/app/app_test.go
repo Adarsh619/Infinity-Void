@@ -308,3 +308,20 @@ func TestReloadMetricsListenNeedsRestart(t *testing.T) {
 		t.Fatalf("restart=%v MetricsListen=%q, want [metrics_listen] and the running value kept", restart, e.app.Config().MetricsListen)
 	}
 }
+
+// rate_limit_headers is reloadable: the new mode applies with no restart needed.
+func TestReloadRateLimitHeaders(t *testing.T) {
+	e := newEnv(t)
+	e.writeConfig(t, "rate_limit_headers: ietf\n", route("/a", e.upstream, "ip", "pa", 100))
+	restart, err := e.app.Reload()
+	if err != nil || len(restart) != 0 {
+		t.Fatalf("restart=%v err=%v, want none", restart, err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/a", nil)
+	r.RemoteAddr = "203.0.113.9:1234"
+	rec := httptest.NewRecorder()
+	e.app.ServeHTTP(rec, r)
+	if rec.Header().Get("RateLimit") == "" || rec.Header().Get("X-RateLimit-Limit") != "" {
+		t.Fatalf("headers after reload = %v, want IETF only", rec.Header())
+	}
+}

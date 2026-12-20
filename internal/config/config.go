@@ -30,6 +30,8 @@ type Config struct {
 	// and authentication (FailOpen is irrelevant: it never touches the store).
 	Preauth   *limiter.Policy
 	AccessLog bool // one JSON line per request (default true)
+	// RateLimitHeaders is "legacy" (default), "ietf", "both" or "none".
+	RateLimitHeaders string
 	// MetricsListen serves /metrics and /healthz on a separate listener; "" = off.
 	MetricsListen string
 	Routes        []Route
@@ -51,15 +53,16 @@ const (
 // File shapes: kept separate so YAML concerns (optional fields, defaults)
 // stay out of the limiter package.
 type fileConfig struct {
-	Listen         string         `yaml:"listen"`
-	ValkeyAddr     string         `yaml:"valkey_addr"`
-	StoreTimeout   *time.Duration `yaml:"store_timeout"` // nil = default
-	TrustedProxies []string       `yaml:"trusted_proxies"`
-	AccessLog      *bool          `yaml:"access_log"` // nil = default true
-	MetricsListen  string         `yaml:"metrics_listen"`
-	APIKeysFile    string         `yaml:"api_keys_file"`
-	Preauth        *filePolicy    `yaml:"preauth"`
-	Routes         []fileRoute    `yaml:"routes"`
+	Listen           string         `yaml:"listen"`
+	ValkeyAddr       string         `yaml:"valkey_addr"`
+	StoreTimeout     *time.Duration `yaml:"store_timeout"` // nil = default
+	TrustedProxies   []string       `yaml:"trusted_proxies"`
+	AccessLog        *bool          `yaml:"access_log"` // nil = default true
+	MetricsListen    string         `yaml:"metrics_listen"`
+	RateLimitHeaders string         `yaml:"rate_limit_headers"`
+	APIKeysFile      string         `yaml:"api_keys_file"`
+	Preauth          *filePolicy    `yaml:"preauth"`
+	Routes           []fileRoute    `yaml:"routes"`
 }
 
 type fileRoute struct {
@@ -94,13 +97,17 @@ func Load(path string) (*Config, error) {
 	}
 
 	c := &Config{
-		Listen:         f.Listen,
-		ValkeyAddr:     f.ValkeyAddr,
-		StoreTimeout:   defaultStoreTimeout,
-		TrustedProxies: f.TrustedProxies,
-		APIKeysFile:    f.APIKeysFile,
-		AccessLog:      f.AccessLog == nil || *f.AccessLog,
-		MetricsListen:  f.MetricsListen,
+		Listen:           f.Listen,
+		ValkeyAddr:       f.ValkeyAddr,
+		StoreTimeout:     defaultStoreTimeout,
+		TrustedProxies:   f.TrustedProxies,
+		APIKeysFile:      f.APIKeysFile,
+		AccessLog:        f.AccessLog == nil || *f.AccessLog,
+		MetricsListen:    f.MetricsListen,
+		RateLimitHeaders: f.RateLimitHeaders,
+	}
+	if c.RateLimitHeaders == "" {
+		c.RateLimitHeaders = "legacy"
 	}
 	if f.Preauth != nil {
 		c.Preauth = &limiter.Policy{
@@ -140,6 +147,11 @@ func Load(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if c.ValkeyAddr == "" {
 		return errors.New("valkey_addr is required")
+	}
+	switch c.RateLimitHeaders {
+	case "legacy", "ietf", "both", "none":
+	default:
+		return fmt.Errorf("rate_limit_headers %q must be legacy, ietf, both or none", c.RateLimitHeaders)
 	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("listen %q must be host:port (e.g. \":8080\")", c.Listen)
