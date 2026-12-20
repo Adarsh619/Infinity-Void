@@ -276,3 +276,13 @@ func TestLoadRateLimitHeaders(t *testing.T) {
 		t.Fatalf("bogus mode: err = %v", err)
 	}
 }
+
+func TestLoadBenchConfig(t *testing.T) {
+	c, err := Load("../../deploy/compose/gateway.bench.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Preauth != nil || len(c.Routes) != 1 || c.Routes[0].Key != "header:X-Bench-Id" {
+		t.Fatalf("bench config = %+v", c)
+	}
+}

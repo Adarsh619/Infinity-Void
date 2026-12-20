@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,13 +37,21 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, *cfgPath, log); err != nil {
+	if err := run(ctx, stop, *cfgPath, log); err != nil {
 		log.Error("gateway stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
+// devPepper is the DEV-ONLY default pepper in deploy/compose/docker-compose.yml.
+const devPepper = "dev-only-pepper-change-me-0123456789"
+
+// drainTimeout bounds graceful shutdown; Compose's stop_grace_period (15s) is longer.
+const drainTimeout = 10 * time.Second
+
+// run serves until ctx ends; stop restores default signal handling so a
+// second Ctrl-C / SIGTERM during the drain exits at once.
+func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) error {
 	// Register SIGHUP before any slow startup work: an unhandled SIGHUP would
 	// terminate the process (e.g. a reload sent right after `compose up`).
 	hup := make(chan os.Signal, 1)
@@ -58,6 +67,7 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	warnDevPepper(log, os.Getenv("IV_KEY_PEPPER"))
 
 	exporter, err := promexp.New()
 	if err != nil {
@@ -71,7 +81,7 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	}
 
 	client := valkey.NewClient(cfg.ValkeyAddr) // ContextTimeoutEnabled: store timeout really bounds calls
-	defer func() { _ = client.Close() }()
+	defer func() { _ = client.Close() }()      // runs after shutdown: in-flight requests still reach Valkey
 
 	// shortcut: the local stage reuses the route policy, so it only denies once a key
 	// has spent its whole burst on this node; add a separate local policy in Phase 2.
@@ -120,20 +130,42 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	}
 	log.Info("gateway listening", "addr", cfg.Listen, "metrics", cfg.MetricsListen, "routes", len(cfg.Routes), "valkey", cfg.ValkeyAddr)
 
+	var serveErr error
 	select {
-	case err := <-errc:
-		return err
+	case serveErr = <-errc: // one listener failed: still drain the others
 	case <-ctx.Done():
 	}
-	log.Info("shutting down", "drain", "10s")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	stop()
+	log.Info("shutting down", "drain", drainTimeout.String())
+	return errors.Join(serveErr, shutdown(servers, drainTimeout, log))
+}
+
+// shutdown drains every server in parallel within timeout. A drain that runs
+// out of time closes the remaining connections, is logged, and is not an error.
+func shutdown(servers []*http.Server, timeout time.Duration, log *slog.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	for _, s := range servers {
-		if err := s.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Go(func() {
+			err := s.Shutdown(ctx)
+			if errors.Is(err, context.DeadlineExceeded) {
+				log.Warn("drain timeout: closing remaining connections", "addr", s.Addr, "after", timeout.String())
+				err = s.Close()
+			}
+			errs[i] = err
+		})
 	}
-	return nil
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// warnDevPepper logs (without the value) when the DEV-ONLY default pepper is in use.
+func warnDevPepper(log *slog.Logger, pepper string) {
+	if pepper == devPepper {
+		log.Warn("IV_KEY_PEPPER is the DEV-ONLY default; set a real secret (openssl rand -hex 32) outside local dev")
+	}
 }
 
 func newServer(addr string, h http.Handler) *http.Server {

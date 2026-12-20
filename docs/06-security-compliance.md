@@ -17,6 +17,14 @@ Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md)
 
 OWASP API Security Top 10 (2023): the project's main job is **API4, Unrestricted Resource Consumption**. Weighted cost (Phase 5) covers bypass by batching, such as GraphQL batching.
 
+### Accepted, not fixed (Phase 2c)
+
+These are known and documented rather than fixed:
+
+- **Wall clock stepping backwards** can deny keys until the clock catches up. The local stage uses `time.Now`; Valkey uses the server clock.
+- **OTLP links gRPC packages** into the binary. That's the cost of the official exporter.
+- **`Config()` and the served handler** are separate atomics during a reload. Nothing currently observes the gap.
+
 ## Secrets inventory (names only)
 
 | Secret | What it is | Where it lives | Rotation |

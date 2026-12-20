@@ -1,0 +1,5 @@
+# Bench override: docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.bench.yml up -d --build
+services:
+  gateway:
+    volumes:
+      - ./gateway.bench.yaml:/etc/infinity-void/gateway.yaml:ro

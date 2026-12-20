@@ -73,9 +73,28 @@ The metrics are defined in the [Phase 2 spec, "2b behaviour"](superpowers/specs/
   - The +0.1 ms margin is inside run-to-run noise. The p95 difference (+2.0 ms) being larger than the p99 difference shows how noisy it is.
   - **To verify:** run several interleaved runs and report a range (Phase 6 benchmarks).
 - **Not yet measured:** the ≥ 30k RPS throughput goal and multi-node accuracy. Phase 6 benchmarks cover both.
-- **Since Phase 2a:** `/api/partner` requires a known API key, and a 50/s pre-auth limit applies per IP. As written, `basic.js` (random keys from one IP) now measures the 401/429 paths. The script needs a dedicated bench route before it can be re-run; deferred to Phase 2c.
+- **Since Phase 2a:** `/api/partner` requires a known API key, and a 50/s pre-auth limit applies per IP, so the Phase 1 script would measure 401/429s. Phase 2c added a bench route (below).
 - **Reproduce** (Phase 1 setup):
   ```powershell
   docker compose -f deploy/compose/docker-compose.yml up -d --build
   Get-Content test/load/basic.js -Raw | docker run --rm -i --network infinity-void_default -e BASE_URL=http://gateway:8080 grafana/k6 run -
+  ```
+
+### Phase 2c k6 baseline (20 Dec 2026)
+
+- **Setup:** the bench override (`docker-compose.bench.yml` mounts `gateway.bench.yaml`): route `/api/bench`, key `header:X-Bench-Id`, a 1,000,000/s limit and no pre-auth. `basic.js` sends a random `X-Bench-Id` per request, so every request takes the full allowed path (local bucket, Valkey Lua script, proxy). Open loop, 500 req/s for 30 s, 0 dropped iterations in every run. All 45,002 gateway requests were `allowed` (`iv_requests_total`).
+- **Runs:** 3 runs per target, alternating gateway and direct. Same laptop and Docker Desktop as Phase 1; images now pinned by digest.
+
+| Target | p50 (3 runs) | p95 (3 runs) | p99 (3 runs) | max |
+|---|---|---|---|---|
+| Gateway → echo | 0.93–1.13 ms | 3.19–3.34 ms | 4.66–5.60 ms | 15.7–44.7 ms |
+| Direct → echo | 0.43–0.47 ms | 1.14–1.32 ms | 1.69–1.91 ms | 4.3–8.6 ms |
+| **Overhead** (paired runs) | **+0.50–0.69 ms** | +2.0–2.1 ms | **+2.9–3.9 ms** | — |
+
+- **Against the PRD goal** (p99 overhead ≤ 2 ms): **not met in this setup.** It is still a laptop measurement (k6, gateway, Valkey and echo share one Docker VM), and the overhead is the difference of p99s, not the p99 of per-request overhead. The Phase 1 figure (+1.9 ms) is not comparable: one run, the API-key path and unpinned images. Phase 6 benchmarks on dedicated hosts decide it; profiling the allowed path (Lua round trip, HMAC, proxy) comes first.
+- **Reproduce:**
+  ```powershell
+  docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.bench.yml up -d --build
+  Get-Content test/load/basic.js -Raw | docker run --rm -i --network infinity-void_default -e BASE_URL=http://gateway:8080 grafana/k6 run -
+  Get-Content test/load/basic.js -Raw | docker run --rm -i --network infinity-void_default -e BASE_URL=http://echo:5678 grafana/k6 run -
   ```

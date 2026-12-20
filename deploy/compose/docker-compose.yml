@@ -12,14 +12,16 @@ services:
       retries: 10
 
   echo:
-    image: hashicorp/http-echo
+    image: hashicorp/http-echo:1.0
     command: ["-text=ok"] # listens on :5678
 
   gateway:
     build:
       context: ../..
+    restart: unless-stopped
+    stop_grace_period: 15s # > the gateway's 10s drain, so it is not SIGKILLed mid-drain
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080" # localhost only; publish wider deliberately
       - "127.0.0.1:19090:9090" # metrics_listen; host 19090 (9090 is taken locally), localhost only
     environment:
       # Unset = DEV-ONLY default. Set-but-blank fails startup on purpose. Production: openssl rand -hex 32.
