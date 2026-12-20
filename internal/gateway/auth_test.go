@@ -267,3 +267,15 @@ func TestNewRequiresDependencies(t *testing.T) {
 		}
 	}
 }
+
+// The preauth 429 names the preauth policy, not a route's.
+func TestPreauthTooManyIETF(t *testing.T) {
+	a, _ := upstream(t, "A")
+	cfg := &config.Config{RateLimitHeaders: "ietf", Preauth: preauthPolicy(1), Routes: []config.Route{cfgRoute("/api", a.URL, "ip", "p", 10)}}
+	h := authGateway(t, cfg, local.New(nil), Options{Preauth: local.New(nil)})
+	doReq(h, "/api", nil)
+	rec := doReq(h, "/api", nil)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("RateLimit-Policy") != `"preauth-ip";q=1;w=3600` {
+		t.Fatalf("status=%d RateLimit-Policy=%q", rec.Code, rec.Header().Get("RateLimit-Policy"))
+	}
+}
