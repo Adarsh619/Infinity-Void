@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -48,15 +51,15 @@ const (
 // File shapes: kept separate so YAML concerns (optional fields, defaults)
 // stay out of the limiter package.
 type fileConfig struct {
-	Listen         string        `yaml:"listen"`
-	ValkeyAddr     string        `yaml:"valkey_addr"`
-	StoreTimeout   time.Duration `yaml:"store_timeout"`
-	TrustedProxies []string      `yaml:"trusted_proxies"`
-	AccessLog      *bool         `yaml:"access_log"` // nil = default true
-	MetricsListen  string        `yaml:"metrics_listen"`
-	APIKeysFile    string        `yaml:"api_keys_file"`
-	Preauth        *filePolicy   `yaml:"preauth"`
-	Routes         []fileRoute   `yaml:"routes"`
+	Listen         string         `yaml:"listen"`
+	ValkeyAddr     string         `yaml:"valkey_addr"`
+	StoreTimeout   *time.Duration `yaml:"store_timeout"` // nil = default
+	TrustedProxies []string       `yaml:"trusted_proxies"`
+	AccessLog      *bool          `yaml:"access_log"` // nil = default true
+	MetricsListen  string         `yaml:"metrics_listen"`
+	APIKeysFile    string         `yaml:"api_keys_file"`
+	Preauth        *filePolicy    `yaml:"preauth"`
+	Routes         []fileRoute    `yaml:"routes"`
 }
 
 type fileRoute struct {
@@ -86,11 +89,14 @@ func Load(path string) (*Config, error) {
 	if err := dec.Decode(&f); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("config %s: only one YAML document allowed", path)
+	}
 
 	c := &Config{
 		Listen:         f.Listen,
 		ValkeyAddr:     f.ValkeyAddr,
-		StoreTimeout:   f.StoreTimeout,
+		StoreTimeout:   defaultStoreTimeout,
 		TrustedProxies: f.TrustedProxies,
 		APIKeysFile:    f.APIKeysFile,
 		AccessLog:      f.AccessLog == nil || *f.AccessLog,
@@ -104,8 +110,11 @@ func Load(path string) (*Config, error) {
 	if c.Listen == "" {
 		c.Listen = defaultListen
 	}
-	if c.StoreTimeout == 0 {
-		c.StoreTimeout = defaultStoreTimeout
+	if f.StoreTimeout != nil {
+		if *f.StoreTimeout <= 0 {
+			return nil, fmt.Errorf("config %s: store_timeout must be > 0", path)
+		}
+		c.StoreTimeout = *f.StoreTimeout
 	}
 	for _, r := range f.Routes {
 		failOpen := true
@@ -113,7 +122,7 @@ func Load(path string) (*Config, error) {
 			failOpen = *r.Policy.FailOpen
 		}
 		c.Routes = append(c.Routes, Route{
-			PathPrefix: r.PathPrefix,
+			PathPrefix: trimSlash(r.PathPrefix),
 			Upstream:   r.Upstream,
 			Key:        r.Key,
 			Policy: limiter.Policy{
@@ -132,11 +141,16 @@ func (c *Config) validate() error {
 	if c.ValkeyAddr == "" {
 		return errors.New("valkey_addr is required")
 	}
-	if c.MetricsListen != "" && c.MetricsListen == c.Listen {
-		return errors.New("metrics_listen must differ from listen (metrics never go on the public port)")
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		return fmt.Errorf("listen %q must be host:port (e.g. \":8080\")", c.Listen)
 	}
-	if c.StoreTimeout < 0 {
-		return errors.New("store_timeout must be > 0")
+	if c.MetricsListen != "" {
+		if _, _, err := net.SplitHostPort(c.MetricsListen); err != nil {
+			return fmt.Errorf("metrics_listen %q must be host:port (e.g. \":9090\")", c.MetricsListen)
+		}
+		if sameListener(c.Listen, c.MetricsListen) {
+			return errors.New("metrics_listen must use a different port from listen (metrics never go on the public port)")
+		}
 	}
 	for _, cidr := range c.TrustedProxies {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
@@ -159,8 +173,8 @@ func (c *Config) validate() error {
 			return fmt.Errorf("routes[%d]: duplicate policy name %q", i, r.Policy.Name)
 		}
 		names[r.Policy.Name] = true
-		if !strings.HasPrefix(r.PathPrefix, "/") {
-			return fmt.Errorf("routes[%d]: path_prefix %q must start with /", i, r.PathPrefix)
+		if !strings.HasPrefix(r.PathPrefix, "/") || path.Clean(r.PathPrefix) != r.PathPrefix {
+			return fmt.Errorf("routes[%d]: path_prefix %q must start with / and have no empty, . or .. segments", i, r.PathPrefix)
 		}
 		if seen[r.PathPrefix] {
 			return fmt.Errorf("routes[%d]: duplicate path_prefix %q", i, r.PathPrefix)
@@ -168,11 +182,12 @@ func (c *Config) validate() error {
 		seen[r.PathPrefix] = true
 
 		u, err := url.Parse(r.Upstream)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("routes[%d]: upstream %q must be an http(s) URL with a host", i, r.Upstream)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+			u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return fmt.Errorf("routes[%d]: upstream %q must be an http(s) URL with a host and no credentials, query or fragment", i, r.Upstream)
 		}
 		switch name, isHeader := strings.CutPrefix(r.Key, "header:"); {
-		case r.Key == "ip", isHeader && name != "":
+		case r.Key == "ip", isHeader && isToken(name):
 		case r.Key == "api_key", r.Key == "tenant":
 			if c.APIKeysFile == "" {
 				return fmt.Errorf("routes[%d]: key %q requires api_keys_file", i, r.Key)
@@ -185,4 +200,36 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// trimSlash drops one trailing slash ("/api/" -> "/api") but keeps "/".
+func trimSlash(p string) string {
+	if len(p) > 1 {
+		return strings.TrimSuffix(p, "/")
+	}
+	return p
+}
+
+// sameListener reports whether two host:port addresses could bind the same
+// socket: same port, and the same host or either one a wildcard.
+func sameListener(a, b string) bool {
+	ha, pa, _ := net.SplitHostPort(a)
+	hb, pb, _ := net.SplitHostPort(b)
+	wild := func(h string) bool { return h == "" || h == "0.0.0.0" || h == "::" }
+	return pa == pb && (ha == hb || wild(ha) || wild(hb))
+}
+
+// isToken reports whether s is a valid HTTP header field name (RFC 9110 token).
+func isToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', strings.ContainsRune("!#$%&'*+-.^_`|~", c):
+		default:
+			return false
+		}
+	}
+	return true
 }
