@@ -3,7 +3,7 @@ name: infinity-void
 
 services:
   valkey:
-    image: valkey/valkey:8
+    image: valkey/valkey:9
     # No published port: only the gateway can reach Valkey (internal network).
     healthcheck:
       test: ["CMD", "valkey-cli", "PING"]
