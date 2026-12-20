@@ -374,6 +374,9 @@ func (h *handler) match(path string) *route {
 // could match a lenient prefix here and be normalised by the upstream into a
 // stricter route or outside the prefix, so they are rejected, not rewritten.
 func canonical(p string) bool {
+	if !strings.HasPrefix(p, "/") { // relative paths ("." etc.) are never canonical
+		return false
+	}
 	clean := path.Clean(p)
 	if strings.HasSuffix(p, "/") && clean != "/" {
 		clean += "/"
