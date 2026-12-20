@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1 and 2a (API-key auth) are complete; Phase 2b (hot reload + observability) is finishing, and 2c (IETF headers, hardening, deferred minors) is next.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth) and 2b (hot reload + observability) are complete. Phase 2c (hardening + IETF headers, plan `docs/superpowers/plans/2026-12-20-phase2c-hardening-and-headers.md`) is in progress.
 
 ## Owner rules
 
@@ -57,7 +57,11 @@ The limiter engine (`internal/limiter`):
 Config is loaded by `internal/config`:
 
 - `gateway.yaml` is decoded strictly (unknown keys are errors) into config-only structs, so the limiter package carries no YAML tags.
-- Policy names must be unique: the name is the bucket namespace.
+- Policy names must be unique: the name is the bucket namespace. `Policy.Validate` allows only `[A-Za-z0-9_.-]{1,64}` and rejects policies whose span overflows or whose rate truncates by more than 1%.
+- One YAML document only. An explicit `store_timeout` must be > 0.
+- `path_prefix` must be a clean absolute path; one trailing slash is trimmed (`/api/` matches as `/api`).
+- `listen` and `metrics_listen` must be `host:port` and must not share a port.
+- `upstream` needs a host and no userinfo, query or fragment. `header:<Name>` must be an RFC 9110 token.
 
 Phase 2a/2b additions:
 
