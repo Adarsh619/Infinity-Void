@@ -43,7 +43,8 @@ Source: the Envoy v3 API docs (1.41.0-dev) and `github.com/envoyproxy/go-control
    - `limiter.Policy` gains `Shadow bool`. The limiter ignores it; the callers act on it.
 2. **Gateway:**
    - When a shadow policy denies, the request is still served and the outcome is `shadow_limited`. This applies to route and preauth policies alike.
-   - No rate-limit headers or `Retry-After` are sent for that request: clients never see a limit that isn't enforced.
+   - The shadow policy's rate-limit headers and `Retry-After` are not sent: clients never see a limit that isn't enforced. An enforced route limit that allows still sends its own headers, even after a preauth shadow deny.
+   - Each shadow deny is counted when the policy decides, in `iv_shadow_denials_total{policy}`. This holds whatever the request's final outcome, even `no_route` or `unauthorized`.
    - Requests a shadow policy allows behave normally, headers included.
    - A store failure with fail-closed on a shadow policy is also admitted, as `shadow_limited`.
 3. **`ratelimitd`:** a shadow descriptor that is over its limit returns `code: OK` and `shadow_over_limit: true`. It never makes `overall_code` `OVER_LIMIT`.

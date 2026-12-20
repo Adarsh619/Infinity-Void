@@ -46,6 +46,8 @@ type Route struct {
 }
 
 const (
+	// reservedPrefix keeps gateway buckets apart from ratelimitd's in a shared Valkey.
+	reservedPrefix      = "rls."
 	defaultListen       = ":8080"
 	defaultStoreTimeout = 5 * time.Millisecond
 )
@@ -78,6 +80,7 @@ type filePolicy struct {
 	Period   time.Duration `yaml:"period"`
 	Burst    int64         `yaml:"burst"`
 	FailOpen *bool         `yaml:"fail_open"` // nil = default true
+	Shadow   bool          `yaml:"shadow"`    // observe only: count denials, never enforce
 }
 
 // Load reads path, applies defaults and validates the result.
@@ -112,6 +115,7 @@ func Load(path string) (*Config, error) {
 	if f.Preauth != nil {
 		c.Preauth = &limiter.Policy{
 			Name: f.Preauth.Name, Rate: f.Preauth.Rate, Period: f.Preauth.Period, Burst: f.Preauth.Burst,
+			Shadow: f.Preauth.Shadow,
 		}
 	}
 	if c.Listen == "" {
@@ -134,7 +138,7 @@ func Load(path string) (*Config, error) {
 			Key:        r.Key,
 			Policy: limiter.Policy{
 				Name: r.Policy.Name, Rate: r.Policy.Rate, Period: r.Policy.Period,
-				Burst: r.Policy.Burst, FailOpen: failOpen,
+				Burst: r.Policy.Burst, FailOpen: failOpen, Shadow: r.Policy.Shadow,
 			},
 		})
 	}
@@ -178,9 +182,15 @@ func (c *Config) validate() error {
 		if err := c.Preauth.Validate(); err != nil {
 			return fmt.Errorf("preauth: %w", err)
 		}
+		if strings.HasPrefix(c.Preauth.Name, reservedPrefix) {
+			return fmt.Errorf("preauth: policy name %q: the %q prefix is reserved for ratelimitd", c.Preauth.Name, reservedPrefix)
+		}
 		names[c.Preauth.Name] = true
 	}
 	for i, r := range c.Routes {
+		if strings.HasPrefix(r.Policy.Name, reservedPrefix) {
+			return fmt.Errorf("routes[%d]: policy name %q: the %q prefix is reserved for ratelimitd", i, r.Policy.Name, reservedPrefix)
+		}
 		if names[r.Policy.Name] {
 			return fmt.Errorf("routes[%d]: duplicate policy name %q", i, r.Policy.Name)
 		}
