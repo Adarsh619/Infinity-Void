@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/netip"
@@ -16,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"go.opentelemetry.io/otel/propagation"
 
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/headers"
@@ -32,6 +35,9 @@ type Options struct {
 	Preauth   limiter.Limiter // required if cfg.Preauth is set (main passes a local.Local)
 	Metrics   *obs.Metrics    // optional; nil = no metrics
 	AccessLog *slog.Logger    // optional; nil = no access log
+	// Propagator, if set, injects the request's trace context upstream
+	// (main sets it only when tracing is on).
+	Propagator propagation.TextMapPropagator
 }
 
 type route struct {
@@ -47,6 +53,19 @@ type handler struct {
 	opts          Options
 	preauthPolicy *limiter.Policy
 	hdrMode       headers.Mode
+	transport     http.RoundTripper
+}
+
+// Upstream timeouts. responseHeaderTimeout is a variable so tests can shorten it.
+var responseHeaderTimeout = 30 * time.Second
+
+const dialTimeout = 5 * time.Second
+
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	t.ResponseHeaderTimeout = responseHeaderTimeout
+	return t
 }
 
 const apiKeyHeader = "X-API-Key"
@@ -63,6 +82,7 @@ func New(cfg *config.Config, l limiter.Limiter, o Options) (http.Handler, error)
 	if h.hdrMode == "" {
 		h.hdrMode = headers.Legacy
 	}
+	h.transport = newTransport()
 	for _, s := range cfg.TrustedProxies {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -88,20 +108,33 @@ func New(cfg *config.Config, l limiter.Limiter, o Options) (http.Handler, error)
 }
 
 func (h *handler) newProxy(target *url.URL) *httputil.ReverseProxy {
-	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+	return &httputil.ReverseProxy{Transport: h.transport, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
-		// Rewrite starts with X-Forwarded-For removed. Keep the inbound chain
+		// Rewrite starts with X-Forwarded-* removed. Keep the inbound chain
 		// only when it came from a trusted proxy, then append the peer.
-		if peer, ok := parseRemote(pr.In.RemoteAddr); ok && isTrusted(peer, h.trusted) {
+		peer, ok := parseRemote(pr.In.RemoteAddr)
+		trusted := ok && isTrusted(peer, h.trusted)
+		if trusted {
 			if xff := pr.In.Header.Values("X-Forwarded-For"); len(xff) > 0 {
 				pr.Out.Header["X-Forwarded-For"] = xff
 			}
 		}
 		pr.SetXForwarded()
-		// Identity headers come only from the gateway: drop any the client sent,
-		// including "_" spellings that CGI/WSGI/PHP/Rails treat as "-".
+		if trusted { // the original scheme/host as the edge proxy saw them
+			for _, k := range []string{"X-Forwarded-Proto", "X-Forwarded-Host"} {
+				if v := pr.In.Header.Get(k); v != "" {
+					pr.Out.Header.Set(k, v)
+				}
+			}
+		}
+		if h.opts.Propagator != nil {
+			h.opts.Propagator.Inject(pr.In.Context(), propagation.HeaderCarrier(pr.Out.Header))
+		}
+		// Identity headers come only from the gateway, and a client-chosen
+		// "real" IP is never passed on: drop them, including "_" spellings
+		// that CGI/WSGI/PHP/Rails treat as "-".
 		for k := range pr.Out.Header {
-			if strings.HasPrefix(strings.ReplaceAll(strings.ToLower(k), "_", "-"), "x-iv-") {
+			if lk := strings.ReplaceAll(strings.ToLower(k), "_", "-"); strings.HasPrefix(lk, "x-iv-") || lk == "x-real-ip" {
 				delete(pr.Out.Header, k)
 			}
 		}
@@ -109,7 +142,24 @@ func (h *handler) newProxy(target *url.URL) *httputil.ReverseProxy {
 			pr.Out.Header.Set("X-IV-Key-Id", id.ID)
 			pr.Out.Header.Set("X-IV-Tenant", id.Tenant)
 		}
-	}}
+	},
+		// Only the gateway speaks for rate limits: drop the upstream's own.
+		ModifyResponse: func(resp *http.Response) error {
+			for k := range resp.Header {
+				if lk := strings.ToLower(k); strings.HasPrefix(lk, "x-ratelimit-") || lk == "ratelimit" || lk == "ratelimit-policy" {
+					delete(resp.Header, k)
+				}
+			}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if h.opts.AccessLog != nil {
+				h.opts.AccessLog.LogAttrs(r.Context(), slog.LevelWarn, "upstream error",
+					slog.String("upstream", target.Host), slog.String("error", err.Error()))
+			}
+			writeError(w, http.StatusBadGateway, "upstream_unavailable")
+		},
+	}
 }
 
 type identityKey struct{}
@@ -163,7 +213,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 	ipKey := h.opts.Hasher.Sum(ClientIP(r, h.trusted))
 	// Pre-auth runs before routing so key guessing on any path is counted.
 	if h.preauthPolicy != nil {
-		d, err := h.opts.Preauth.Allow(r.Context(), ipKey, *h.preauthPolicy, 1)
+		d, err := h.opts.Preauth.Allow(context.WithoutCancel(r.Context()), ipKey, *h.preauthPolicy, 1)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
 			return obs.OutcomeLimiterError
@@ -213,7 +263,9 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 	}
 
 	t0 := time.Now()
-	d, err := h.lim.Allow(r.Context(), key, rt.cfg.Policy, 1)
+	// A client hang-up must not abort a half-done limiter call; the store
+	// call has its own timeout.
+	d, err := h.lim.Allow(context.WithoutCancel(r.Context()), key, rt.cfg.Policy, 1)
 	h.opts.Metrics.LimiterDuration(r.Context(), info.route, time.Since(t0))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
@@ -264,7 +316,7 @@ type statusWriter struct {
 }
 
 func (s *statusWriter) WriteHeader(code int) {
-	if s.status == 0 {
+	if s.status == 0 && code >= 200 { // 1xx (e.g. 103) is informational, not the status
 		s.status = code
 	}
 	s.ResponseWriter.WriteHeader(code)

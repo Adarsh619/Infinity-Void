@@ -82,7 +82,12 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 		OnStoreError: func(error) { metrics.StoreError(context.Background()) },
 	}
 
-	gw, err := app.New(cfgPath, app.Deps{Limiter: lim, Preauth: pre, Hasher: hasher, Metrics: metrics, Log: log})
+	deps := app.Deps{Limiter: lim, Preauth: pre, Hasher: hasher, Metrics: metrics, Log: log}
+	tracing := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" // tracing is opt-in
+	if tracing {
+		deps.Propagator = propagation.TraceContext{} // continue the trace upstream
+	}
+	gw, err := app.New(cfgPath, deps)
 	if err != nil {
 		return err
 	}
@@ -91,14 +96,14 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	go reloadOnSIGHUP(ctx, hup, gw, log)
 
 	var handler http.Handler = gw
-	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" { // tracing is opt-in
+	if tracing {
 		exp, err := otlptracehttp.New(ctx)
 		if err != nil {
 			return err
 		}
 		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp))
-		defer func() { _ = tp.Shutdown(context.Background()) }()       // flushes pending spans
-		handler = obs.TraceHandler(tp, propagation.TraceContext{}, gw) // method + path only, like the access log
+		defer func() { _ = tp.Shutdown(context.Background()) }() // flushes pending spans
+		handler = obs.TraceHandler(tp, deps.Propagator, gw)      // method + path only, like the access log
 		log.Info("tracing enabled", "exporter", "otlp/http")
 	}
 
