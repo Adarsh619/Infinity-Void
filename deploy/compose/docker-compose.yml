@@ -81,7 +81,7 @@ services:
       timeout: 2s
       retries: 30
 
-  # Control plane admin API. The gateway and ratelimitd don't use it until Phase 4b.
+  # Control plane admin API. The gateway and ratelimitd use it only with docker-compose.control.yml.
   ivcontrol:
     build:
       context: ../..

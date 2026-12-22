@@ -72,6 +72,19 @@ Alert on `code="invalid"`, `"error"` and `"canceled"` (Envoy timed out), and on 
 |---|---|---|
 | `iv_control_requests_total` | counter | `route` (the endpoint's pattern, or `none`), `code` |
 
+A gateway or `ratelimitd` that follows the control plane adds:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `iv_control_polls_total` | counter | `result` = `changed`, `unchanged` or `error` |
+| `iv_control_last_success_timestamp_seconds` | gauge, Unix time | none; 0 = no answer since the start |
+
+Alerts for nodes that follow the control plane:
+
+- **Cut off for 5 minutes,** so it misses config changes and key revocations: `time() - iv_control_last_success_timestamp_seconds > 300`.
+- **Refused a config:** `increase(iv_config_reloads_total{result="failure"}[5m]) > 0`. It clears after 5 minutes even if the node still refuses the config; `error` in `GET /v1/nodes` shows the current state.
+- **No metrics at all:** `up == 0`. A node that waits for its first config opens no port, so the other two alerts can't see it.
+
 ## Results
 
 ### Phase 1 k6 baseline (16 Dec 2026)

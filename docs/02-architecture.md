@@ -98,6 +98,8 @@ API keys are stored as **HMAC-SHA-256 with a secret pepper**, never in plain tex
 | Concurrent updates to one key | Avoided: one atomic Lua script per decision |
 | Hot key or flood of denied traffic | Local cache of "blocked" decisions until `RetryAfter` |
 | Spoofed `X-Forwarded-For` | Only trusted when the direct peer is in `trusted_proxies`; otherwise key on `RemoteAddr` |
+| Control plane or Postgres down (Phase 4b) | Nodes keep running. With `-state-dir` they also restart from their last good config. Changes and key revocations wait until the control plane answers. |
+| A config that a node can't use (Phase 4b) | The node keeps the old one and reports the error to the control plane. |
 | Request smuggling | Go `net/http` strict parsing; prefer HTTP/2 to upstreams; drop hop-by-hop headers (ReverseProxy) |
 
 ## 7. Response semantics

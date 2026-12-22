@@ -35,8 +35,9 @@ infinity-void/
 │   │   └── tiered.go     # local -> global, fail-open, blocked cache
 │   ├── gateway/          # router, key extraction, middleware, proxy
 │   ├── control/          # Postgres store, migrations, admin API
+│   ├── node/             # how a gateway or ratelimitd follows the control plane
 │   ├── headers/          # 429 + RateLimit header writers
-│   └── config/           # YAML load + validate (Phase 4b: fetched from ivcontrol)
+│   └── config/           # YAML load + validate (or fetched from ivcontrol)
 ├── deploy/
 │   ├── compose/          # docker-compose.yml, sample config
 │   └── helm/             # (Phase 4)

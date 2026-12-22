@@ -2,7 +2,7 @@
 
 Previous: [06 · Security, privacy & legal](06-security-compliance.md) · [Index](README.md)
 
-`ivcontrol` stores gateway and `ratelimitd` configs as numbered versions, manages API keys, and records every change. **Gateways and `ratelimitd` don't read from it yet:** until Phase 4b they keep using their own files.
+`ivcontrol` stores gateway and `ratelimitd` configs as numbered versions, manages API keys, and records every change. A gateway or `ratelimitd`, called a **node** here, can [follow it](#nodes) instead of reading local files.
 
 The design is in the [Phase 4 spec](superpowers/specs/2026-12-22-phase4-control-plane-design.md).
 
@@ -24,6 +24,7 @@ Send `Authorization: Bearer <admin key>`. Admin keys live in a file in the `keys
 | Role | May do |
 |---|---|
 | `viewer` | Everything marked viewer below |
+| `node` | Poll for config; nothing else. For gateways and `ratelimitd` |
 | `admin` | Everything |
 
 Any other role is refused with 403. The key's `id` is the actor in the audit log, so give each person their own key. After editing the file, reload it with SIGHUP. A broken file is rejected, and the old keys keep working.
@@ -42,6 +43,8 @@ Any other role is refused with 403. The key's `id` is the actor in the audit log
 | `GET /v1/keys` | viewer | List API keys |
 | `POST /v1/keys/{id}/revoke` | admin | Revoke an API key |
 | `GET /v1/audit` | viewer | Read the audit log |
+| `GET /v1/nodes` | viewer | See what every node runs |
+| `POST /v1/nodes/poll` | node | Used by the nodes themselves |
 | `GET /healthz` | none | The process is up |
 | `GET /readyz` | none | Postgres answers too |
 
@@ -102,6 +105,22 @@ curl.exe -s -H $auth "$api/v1/audit?limit=20"
 
 Newest first, with `before` for the next page. The actions are `config.create`, `config.activate`, `key.create` and `key.revoke`. Entries can't be changed or deleted through the API, and the database rejects edits.
 
+### See what the nodes run
+
+```powershell
+curl.exe -s -H $auth "$api/v1/nodes"
+```
+
+Each node shows:
+
+- `version` and `active_version`. If they differ for more than a few seconds, look at `error`.
+- `error`: why the node couldn't use the last config it received. It still runs `version`.
+- `restart_required`: settings that changed but only take effect after a restart, such as `listen`.
+- `last_seen`: a connected node is seen at least every 30 seconds. Nodes not seen for 7 days are removed.
+- `key_id`: the node key it used.
+
+A node on version 0 has no config yet. If it also restarts again and again, its config names a port that it can't open; only the node's own log says so.
+
 ### Check health
 
 ```powershell
@@ -120,9 +139,10 @@ Errors are JSON: `{"error":"<code>","detail":"<text>"}`. `limit` in any list is 
 | 401 | `unauthorized` | The admin key is missing, unknown or revoked |
 | 403 | `forbidden` | The key's role may not do this |
 | 404 | `not_found` | No such endpoint, method, config kind, version or key |
+| 404 | `no_active_config` | Only for polls: no version of this kind is active |
 | 409 | `conflict` | `expected` isn't the active version; `active` is |
 | 409 | `exists` | The key id or hash is already in use |
-| 413 | `body_too_large` | Over 128 KiB for a config, or 4 KiB for JSON |
+| 413 | `body_too_large` | Over 128 KiB for a config, 16 KiB for a poll, or 4 KiB for other JSON |
 | 503 | `store_unavailable` | Postgres did not answer. Check the audit log before repeating a change: it may have been saved |
 
 ## Running `ivcontrol`
@@ -142,3 +162,26 @@ Errors are JSON: `{"error":"<code>","detail":"<text>"}`. `limit` in any list is 
 - **Connect to Postgres directly,** not through PgBouncer.
 - **Postgres being down** makes the API answer 503 and `/readyz` fail. It recovers without a restart, and gateways are unaffected. At startup, though, `ivcontrol` exits if it can't connect, so run it under something that restarts it, as Compose does.
 - **Metric:** `iv_control_requests_total{route, code}`.
+
+## Nodes
+
+A gateway or `ratelimitd` follows the control plane when it gets `-control-url`. The README shows it [on the Compose stack](../README.md#run-nodes-from-the-control-plane).
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `-control-url` | empty: run from files | `ivcontrol`'s address. It can't be combined with `-config` |
+| `-control-allow-plaintext` | `false` | Allow an `http://` address beyond loopback. Only for a private network |
+| `-node-name` | the host name | The name in `GET /v1/nodes`. Give each node of one kind its own |
+| `-state-dir` | none | Directory for the last good config. One per node; it must exist and be writable |
+| `IV_NODE_KEY` | required | An admin key with the role `node` |
+| `IV_KEY_PEPPER` | required | The same pepper as `ivcontrol`; a node with another one refuses the config |
+
+- **At startup** a node asks the control plane for 5 seconds, then uses the config in `-state-dir`, then waits. It opens no port until it has a config. **While `ratelimitd` waits, Envoy lets requests through without limits,** unless `failure_mode_deny` is `true`.
+- **A config that a node can't use** changes nothing: the old one keeps running, and the error is in `GET /v1/nodes`.
+- **While the control plane is down,** nodes keep running and try again every 30 seconds at most. Revoked API keys keep working until then.
+- **All gateways get the same config** and every active API key.
+- **SIGHUP** does nothing in this mode except write a log line.
+- **Certificates:** a node trusts the system's certificate authorities. For a private one on Linux, point `SSL_CERT_FILE` at its certificate.
+- **Proxies:** `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` apply. An `http://` address would send the node key to such a proxy in clear text, so list `ivcontrol` in `NO_PROXY`.
+- **Replacing a node key:** add a second one, reload `ivcontrol`, restart the nodes with it, then remove the old one and reload again.
+- **Metrics:** `iv_control_polls_total` and `iv_control_last_success_timestamp_seconds`. The [alerts to set](05-pipelines.md) are in the pipelines doc.

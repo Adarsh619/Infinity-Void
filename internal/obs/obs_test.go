@@ -211,3 +211,13 @@ func TestControlPoll(t *testing.T) {
 	}
 	(*Metrics)(nil).ControlPoll(ctx, "error") // must not panic
 }
+
+// increase() in Prometheus misses a series that starts at 1, so an alert on
+// the first failed reload needs the series to be there, at 0, from the start.
+func TestReloadsStartAtZero(t *testing.T) {
+	_, r := newTest(t)
+	s, ok := collect(t, r)["iv_config_reloads_total"].(metricdata.Sum[int64])
+	if !ok || len(s.DataPoints) != 2 || s.DataPoints[0].Value != 0 || s.DataPoints[1].Value != 0 {
+		t.Errorf("iv_config_reloads_total = %+v, want success and failure at 0", s)
+	}
+}

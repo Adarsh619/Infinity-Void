@@ -430,8 +430,10 @@ func TestSyncerPepperMismatch(t *testing.T) {
 	}
 	for _, m := range rm.ScopeMetrics[0].Metrics {
 		if m.Name == "iv_config_reloads_total" {
-			if dps := m.Data.(metricdata.Sum[int64]).DataPoints; len(dps) != 1 || dps[0].Value != 1 {
-				t.Errorf("reloads = %+v, want one failure", dps)
+			for _, dp := range m.Data.(metricdata.Sum[int64]).DataPoints {
+				if v, _ := dp.Attributes.Value("result"); (dp.Value == 1) != (v.AsString() == "failure") {
+					t.Errorf("%s = %d, want one failure and no success", v.AsString(), dp.Value)
+				}
 			}
 			return
 		}

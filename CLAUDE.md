@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; next) and 4c (Helm, images, secret manager). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Helm, images, secret manager; next, needs its spec section and plan). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -19,13 +19,15 @@ Infinity Void is a distributed rate limiter and API gateway written in Go (modul
 ```powershell
 go test ./...                                   # unit tests (miniredis, no Docker)
 go test -run TestGCRARefill ./internal/limiter/ # single test
-go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags e2e to cover test/e2e)
+go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags integration,e2e,e2econtrol to cover all tests)
 govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 docker run -d -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD=test --name iv-postgres public.ecr.aws/docker/library/postgres:18
 $env:VALKEY_ADDR="localhost:6380"; $env:IV_TEST_DATABASE_URL="postgres://postgres:test@localhost:15432/postgres"; go test -tags=integration ./...   # real Valkey and Postgres
 docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on 127.0.0.1:8080 (check `logs gateway`: restart: unless-stopped hides a crash loop)
 go test -tags=e2e ./test/e2e/                   # needs the compose stack, Envoy and ratelimitd included
+docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.control.yml up -d --build   # nodes follow ivcontrol; they wait until a config of each kind is active
+go test -tags=e2econtrol ./test/e2e/            # needs that stack; the e2e suite needs the base stack
 docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys (ratelimitd reloads the same way)
 ```
 
@@ -101,7 +103,7 @@ Phase 2a/2b additions:
 
 Shadow mode (`shadow: true` in `gateway.yaml`, `shadow_mode: true` in `ratelimitd.yaml`) counts denials without enforcing them. The limiter ignores `Policy.Shadow`; the callers act on it.
 
-The control plane (`cmd/ivcontrol`, `internal/control`) works, but gateways don't use it until 4b:
+The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway and `ratelimitd` run from files unless they get `-control-url`.
 
 - **`cmd/ivcontrol`:** settings are flags, secrets are `IV_DATABASE_URL` (or `PGPASSWORD`) and `IV_KEY_PEPPER`. `checkListen` refuses any non-loopback address without TLS or `-allow-plaintext`. SIGHUP reloads only the admin key file, all or nothing. The 10s drain plus `Store.Close`'s 2s limit must stay under Compose's 15s.
 
@@ -109,6 +111,10 @@ The control plane (`cmd/ivcontrol`, `internal/control`) works, but gateways don'
 - **Errors:** `mapErr` turns Postgres errors a caller can act on into `ErrNotFound`, `ErrExists` and `ErrInvalid`. Never return Postgres's detail text or the database URL: they can hold a key hash or a password.
 - **History is append-only:** triggers protect `audit_log` and `configs`. Change the schema only by adding a numbered file to `migrations/`; never edit one that has been merged.
 - **`api.go`:** every endpoint is a row in `NewAPI`'s `routes` table with its role, and `TestRolesOnEveryRoute` checks each row. Authentication and the role check run before a handler can read the body. Metrics and logs use the route pattern and the key's id, never the key. A new API key appears in one place: the response of `POST /v1/keys`.
+- **`nodes.go`:** the long poll. A snapshot is built once per `state.seq` and kind and shared by all waiting nodes; never build one per node. A `node` key may do nothing but poll, and a `viewer` may not poll, because snapshots contain key hashes.
+- **`internal/node`:** `wire.go` has the types both sides share; a new `Snapshot` field needs `omitempty`, or mixed `ivcontrol` versions disagree on ETags. `Syncer` is the client loop: at most one poll a second, HTTP/1.1 only (Go's HTTP/2 client keeps using a connection that a firewall dropped), and a cache in `-state-dir`. Its time-dependent tests use `synctest`.
+- **In the programs:** `app.Apply` and `rls.Holder.Apply` are `Reload` for a config that is already loaded. `internal/node/nodetest` is the fake control plane for tests of whole processes.
+- **Ports in process tests** come from `internal/testport`, never from `:0` and closing it: the OS may hand that port out again.
 - **Config is stored as whole YAML documents,** validated with the gateway's own loaders, not as tables of routes and limits.
 
 Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.

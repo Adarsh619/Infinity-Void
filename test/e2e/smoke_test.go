@@ -15,13 +15,6 @@ import (
 	"time"
 )
 
-func baseURL() string {
-	if u := os.Getenv("GATEWAY_URL"); u != "" {
-		return u
-	}
-	return "http://localhost:8080"
-}
-
 // /api/echo is limited per IP: 10/s with burst 10 (deploy/compose/gateway.yaml).
 func TestSmoke(t *testing.T) {
 	c := &http.Client{Timeout: 5 * time.Second}
