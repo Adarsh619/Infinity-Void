@@ -105,7 +105,7 @@ func TestBucketKey(t *testing.T) {
 	base := []Entry{{"ip", "10.0.0.1"}, {"path", "/x"}}
 	key := BucketKey(h, "d", base)
 	// Pinned: changing the format would reset every live bucket.
-	if key != h.Sum("d\x00ip\x0010.0.0.1\x00path\x00/x") {
+	if key != h.Sum("1:d2:ip8:10.0.0.14:path2:/x") {
 		t.Fatal("bucket key format changed")
 	}
 	if len(key) != 64 || strings.Contains(key, "10.0.0.1") {
@@ -120,6 +120,8 @@ func TestBucketKey(t *testing.T) {
 		"order":          BucketKey(h, "d", []Entry{{"path", "/x"}, {"ip", "10.0.0.1"}}),
 		"fewer entries":  BucketKey(h, "d", base[:1]),
 		"shifted split":  BucketKey(h, "d", []Entry{{"i", "p10.0.0.1"}, {"path", "/x"}}),
+		"split by NUL":   BucketKey(h, "d", []Entry{{"ip", "10.0.0.1\x00path\x00/x"}}),
+		"split by count": BucketKey(h, "d", []Entry{{"ip", "10.0.0.14:path2:/x"}}),
 		"empty last val": BucketKey(h, "d", []Entry{{"ip", "10.0.0.1"}, {"path", ""}}),
 	} {
 		if other, dup := seen[k]; dup {

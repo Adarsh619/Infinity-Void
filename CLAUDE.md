@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth) and 2b (hot reload + observability) are complete. Phase 2c (hardening + IETF headers, plan `docs/superpowers/plans/2026-12-20-phase2c-hardening-and-headers.md`) is in progress.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is next on the roadmap in `docs/02-architecture.md` and is not planned yet. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -23,14 +23,15 @@ go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates
 govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 $env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...   # real Valkey
-docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on :8080
-go test -tags=e2e ./test/e2e/                   # needs the compose stack (also checks localhost:19090/metrics)
-docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys
+docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on 127.0.0.1:8080 (check `logs gateway`: restart: unless-stopped hides a crash loop)
+go test -tags=e2e ./test/e2e/                   # needs the compose stack, Envoy and ratelimitd included
+docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys (ratelimitd reloads the same way)
 ```
 
+- **Other local ports:** Envoy is on 127.0.0.1:10000 and `ratelimitd` metrics on 127.0.0.1:19091. Its gRPC port (8081) has no auth and is not published.
 - **Ports 6380 and 19090 locally:** host ports 6379 and 9090 belong to another project (`shopsphere-redis-1`, `shopsphere-s3-1`). Don't stop them. Compose maps metrics to host 19090.
 - **`-race` is CI-only:** there's no gcc on this Windows machine.
-- **Load test:** k6 isn't installed; run it in Docker (see `test/load/basic.js` and `docs/05-pipelines.md` Results).
+- **Load test:** k6 isn't installed; run it in Docker. Start the stack with `-f deploy/compose/docker-compose.bench.yml` added (bench route `/api/bench`, no preauth), then pipe `test/load/basic.js` into `grafana/k6` (commands in the script header and `docs/05-pipelines.md` Results). Bring the stack back up without the override afterwards.
 
 ## Architecture
 
@@ -45,7 +46,9 @@ The request path in `internal/gateway/gateway.go`. `ServeHTTP` is a thin wrapper
    - `api_key` / `tenant`: authenticates `X-API-Key` against the key store; the bucket is the key id or the tenant.
    - `header:<Name>`: `HMAC(value)`.
 6. `limiter.Limiter.Allow`: returns 429 via `internal/headers`, or 503 on a limiter error.
-7. `ReverseProxy` to the upstream. Client `X-IV-*` headers are stripped; the gateway sets `X-IV-Key-Id` and `X-IV-Tenant`.
+7. `ReverseProxy` to the upstream. Client `X-IV-*` and `X-Real-IP` headers are stripped (incl. `_` spellings); the gateway sets `X-IV-Key-Id` and `X-IV-Tenant`. `X-Forwarded-Proto/Host` pass only from trusted proxies. Upstream rate-limit headers are dropped. Upstream failure or timeout (dial 5s, response header 30s) is a JSON 502 `upstream_unavailable` with outcome `allowed`.
+
+Limiter calls use `context.WithoutCancel(r.Context())`: a client hang-up must not abort a half-done store call (the store has its own timeout).
 
 The limiter engine (`internal/limiter`):
 
@@ -76,6 +79,18 @@ Phase 2a/2b additions:
   - Limiter state lives in `app.Deps` and survives reloads.
   - `listen`, `valkey_addr`, `store_timeout` and `metrics_listen` need a restart.
 
-`cmd/gateway/main.go` wires everything together: metrics on `metrics_listen`, SIGHUP reload, and opt-in OTLP tracing via `OTEL_EXPORTER_OTLP_ENDPOINT`. The Compose stack is in `deploy/compose/`.
+`cmd/gateway/main.go` wires everything together: metrics on `metrics_listen`, SIGHUP reload, and opt-in OTLP tracing via `OTEL_EXPORTER_OTLP_ENDPOINT` (which also turns on `traceparent` propagation upstream). On SIGINT/SIGTERM it drains every server for 10s (Compose `stop_grace_period` is 15s); a second signal exits at once, and a drain timeout still exits 0. It logs a WARN while the DEV-ONLY pepper is in use. The Compose stack is in `deploy/compose/`; the Dockerfile base images and Envoy are pinned by tag + digest.
+
+`ratelimitd` (`cmd/ratelimitd`, `internal/rls`) serves Envoy's `rls.proto` v3 on the same limiter engine, from the same image as the gateway:
+
+- **`config.go`:** a strict subset of envoyproxy/ratelimit's YAML plus `burst` and `fail_open`. Unsupported fields and nulls are errors.
+- **Policy names** all start with `rls.`, and `internal/config` rejects that prefix for gateway policies. Both processes share one Valkey, and the name is the bucket namespace.
+- **`match.go`:** an exact value beats a key-only node, and the request must be exactly as deep as the config path. `BucketKey`'s format is pinned by a test: changing it resets every live bucket.
+- **`service.go`:** read the config once per request. Check `Limit.Unlimited` before using its `Policy`. Never reject a descriptor value or let one fail to decode: clients choose them, and Envoy lets a request through when the call errors (`options.go`). Leave `current_limit` out for shadow denies and unknown counters, because Envoy can turn it into `X-RateLimit-*` headers. A descriptor `hits_addend` of 0 is rejected until the limiter has a non-counting check (Phase 5).
+- **`holder.go`:** SIGHUP reload, all or nothing. `grpc_listen`, `metrics_listen`, `valkey_addr` and `store_timeout` need a restart.
+
+Shadow mode (`shadow: true` in `gateway.yaml`, `shadow_mode: true` in `ratelimitd.yaml`) counts denials without enforcing them. The limiter ignores `Policy.Shadow`; the callers act on it.
+
+Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
 
 Execution ledgers for plans live in `.superpowers/` (gitignored). They record rulings and deferred minor issues that later plans pick up.

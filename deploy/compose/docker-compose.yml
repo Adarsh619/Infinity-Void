@@ -4,7 +4,7 @@ name: infinity-void
 services:
   valkey:
     image: valkey/valkey:8
-    # No published port: only the gateway can reach Valkey (internal network).
+    # No published port: only this stack can reach Valkey (internal network).
     healthcheck:
       test: ["CMD", "valkey-cli", "PING"]
       interval: 2s
@@ -23,7 +23,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080" # localhost only; publish wider deliberately
       - "127.0.0.1:19090:9090" # metrics_listen; host 19090 (9090 is taken locally), localhost only
-    environment:
+    environment: &pepper
       # Unset = DEV-ONLY default. Set-but-blank fails startup on purpose. Production: openssl rand -hex 32.
       IV_KEY_PEPPER: ${IV_KEY_PEPPER-dev-only-pepper-change-me-0123456789}
     volumes:
@@ -32,5 +32,34 @@ services:
     depends_on:
       valkey:
         condition: service_healthy
+      echo:
+        condition: service_started
+
+  # Envoy rate-limit service (rls.proto v3), from the same image as the gateway.
+  ratelimitd:
+    build:
+      context: ../..
+    entrypoint: ["/ratelimitd"]
+    command: ["-config", "/etc/infinity-void/ratelimitd.yaml"]
+    restart: unless-stopped
+    stop_grace_period: 15s # > its 10s drain
+    ports: # gRPC (:8081) has no auth, so it stays on the internal network
+      - "127.0.0.1:19091:9091" # metrics_listen, localhost only
+    environment: *pepper
+    volumes:
+      - ./ratelimitd.yaml:/etc/infinity-void/ratelimitd.yaml:ro
+    depends_on:
+      valkey:
+        condition: service_healthy
+
+  envoy:
+    image: envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+    ports:
+      - "127.0.0.1:10000:10000"
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+    depends_on:
+      ratelimitd:
+        condition: service_started
       echo:
         condition: service_started

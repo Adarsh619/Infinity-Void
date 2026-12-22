@@ -91,14 +91,13 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 		OnStoreError: func(error) { metrics.StoreError(context.Background()) },
 	}
 
-	srv := grpc.NewServer(
-		grpc.MaxRecvMsgSize(rls.MaxRequestBytes),
+	srv := grpc.NewServer(append(rls.ServerOptions(),
 		// Stop waits for unfinished handshakes, 120s by default: a silent
 		// connection would hold shutdown past Compose's 15s kill.
 		grpc.ConnectionTimeout(3*time.Second),
 		// The default disconnects clients that ping more than every 5 minutes, as Envoy may.
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
-	)
+	)...)
 	rlsv3.RegisterRateLimitServiceServer(srv, rls.NewService(holder.Current, lim, hasher, metrics))
 	hs := health.NewServer() // liveness only: SERVING until shutdown, whatever Valkey's state
 	healthpb.RegisterHealthServer(srv, hs)

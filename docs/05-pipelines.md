@@ -13,7 +13,7 @@ Previous: [04 · Tech stack](04-tech-stack.md) · [Index](README.md) · Next: [0
 | Format and lint | `gofmt`, `go vet`, `golangci-lint` | fail on any finding |
 | Unit tests | `go test -race -cover ./...` | fail on failure |
 | Integration | `go test -tags=integration ./...` against a Valkey 8 service container | fail on failure |
-| Fuzz (short) | `go test -fuzz` on config and header parsers, 30 s each (Phase 2+) | fail on crash |
+| Fuzz (short) | `go test -fuzz` on the config, key, header, path and descriptor code, 20 s per target; `fuzz-ok` sums them up as one check | fail on crash |
 | Vulnerabilities | `govulncheck`, CodeQL | fail on reachable vulnerabilities |
 | Dependencies | Dependabot (gomod, actions, docker) | weekly update pull requests |
 | Container scan | Trivy on built images | fail on HIGH/CRITICAL |
@@ -33,7 +33,7 @@ All workflows set `permissions: contents: read` by default (least privilege) and
 | Level | What | Where |
 |---|---|---|
 | Unit | GCRA math, local store, tiered fail modes, headers, config validation, routing | `internal/**/_test.go` |
-| Integration | Lua script against real Valkey; Compose stack smoke | `-tags=integration`, `test/e2e` |
+| Integration | Lua script against real Valkey; Compose stack smoke, including a real Envoy calling `ratelimitd` | `-tags=integration`, `test/e2e` |
 | Load | k6 open-loop: RPS sweep, p50/p99 overhead vs no limiting, 3-node accuracy | `test/load`, run by hand or nightly |
 | Chaos | toxiproxy latency and cuts between gateway and Valkey; checks fail modes | Phase 6 |
 
@@ -52,8 +52,19 @@ The metrics are defined in the [Phase 2 spec, "2b behaviour"](superpowers/specs/
 | `iv_store_errors_total` | counter | none |
 | `iv_fail_open_total` | counter | `route` |
 | `iv_config_reloads_total` | counter | `result` = `success` or `failure` |
+| `iv_shadow_denials_total` | counter | `policy` |
 
-`outcome` is one of `allowed`, `rate_limited`, `preauth_limited`, `unauthorized`, `bad_request`, `no_route` or `limiter_error`. A Valkey outage shows up as `limiter_error` (fail-closed) or `iv_fail_open_total` (fail-open).
+`outcome` is one of `allowed`, `rate_limited`, `preauth_limited`, `unauthorized`, `bad_request`, `no_route`, `limiter_error` or `shadow_limited`. A Valkey outage shows up as `limiter_error` (fail-closed) or `iv_fail_open_total` (fail-open). For a fail-closed shadow policy it is reported as `shadow_limited`, so watch `iv_store_errors_total` too.
+
+`ratelimitd` serves its own metrics ([Phase 3 spec](superpowers/specs/2026-12-20-phase3-ratelimitd-design.md), behaviour 18), plus `iv_store_errors_total` and `iv_config_reloads_total` from above:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `iv_rls_requests_total` | counter | `domain` (`unknown` if not in the config), `code` = `ok`, `over_limit`, `invalid`, `canceled` or `error` |
+| `iv_rls_descriptors_total` | counter | `domain`, `policy` (or `none`), `outcome` = `ok`, `over_limit`, `shadow_over_limit`, `fail_open` or `no_match` |
+| `iv_rls_request_duration_seconds` | histogram (100µs to 1s) | `domain` |
+
+Alert on `code="invalid"`, `"error"` and `"canceled"` (Envoy timed out), and on `domain="unknown"` (a domain typo, so no limits apply). With Envoy's default `failure_mode_deny: false`, all of these let requests through.
 
 ## Results
 

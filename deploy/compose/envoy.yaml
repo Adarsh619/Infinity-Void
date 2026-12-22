@@ -1,0 +1,67 @@
+# Example: Envoy using ratelimitd as its global rate limiter.
+# /rl is limited per X-Test-Id; /shadow is counted but never limited.
+# Requests without that header are not limited at all: Envoy skips the
+# descriptor. For real limits, key on something clients can't leave out,
+# such as remote_address.
+static_resources:
+  listeners:
+    - name: http
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 10000}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: http
+                route_config:
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        - match: {path_separated_prefix: /rl}
+                          route:
+                            cluster: echo
+                            rate_limits:
+                              - actions:
+                                  - request_headers: {header_name: x-test-id, descriptor_key: test_id}
+                        - match: {path_separated_prefix: /shadow}
+                          route:
+                            cluster: echo
+                            rate_limits:
+                              - actions:
+                                  - request_headers: {header_name: x-test-id, descriptor_key: shadow_id}
+                http_filters:
+                  - name: envoy.filters.http.ratelimit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+                      domain: edge # must match a domain in ratelimitd.yaml
+                      failure_mode_deny: false # ratelimitd unreachable or erroring: let requests through
+                      timeout: 0.1s # the default is 20ms
+                      rate_limit_service:
+                        transport_api_version: V3
+                        grpc_service:
+                          envoy_grpc: {cluster_name: ratelimitd}
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: echo
+      type: STRICT_DNS
+      load_assignment:
+        cluster_name: echo
+        endpoints:
+          - lb_endpoints:
+              - endpoint: {address: {socket_address: {address: echo, port_value: 5678}}}
+    - name: ratelimitd
+      type: STRICT_DNS
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {} # gRPC needs HTTP/2
+      load_assignment:
+        cluster_name: ratelimitd
+        endpoints:
+          - lb_endpoints:
+              - endpoint: {address: {socket_address: {address: ratelimitd, port_value: 8081}}}

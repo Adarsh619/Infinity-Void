@@ -24,7 +24,7 @@ An original, open-source, distributed rate limiter and API gateway, written in G
 1. **Rate-limit engine.** A Go library with a local GCRA/token bucket and a global GCRA stored atomically in Valkey. These form a two-stage limiter, and each policy chooses fail-open or fail-closed.
 2. **Gateway (data plane).** A reverse proxy that runs limiting inside its request pipeline: IP limit, auth, route, policy limit, proxy.
 3. **`ratelimitd`.** The same engine exposed as a gRPC service that speaks Envoy's `rls.proto` v3. Envoy, Envoy Gateway and Istio can then use it as their global limiter.
-4. **Control plane.** Versioned policies in Postgres, an admin API, a live push to the gateways, and shadow (observe-only) mode.
+4. **Control plane.** Versioned policies in Postgres, an admin API and a live push to the gateways.
 5. **AI traffic.** Weighted-cost limits that reserve at admission and settle at the end, for LLM token budgets and per-tenant dollar budgets.
 
 ## Users
@@ -59,5 +59,5 @@ An original, open-source, distributed rate limiter and API gateway, written in G
 ## Open questions
 
 1. GCRA or sliding-window-counter as the default *global* algorithm? This draft says GCRA: one key, one timestamp, exact. Sliding window is kept as an option.
-2. Should `ratelimitd` (Envoy compatibility) come before the control plane?
+2. ~~Should `ratelimitd` (Envoy compatibility) come before the control plane?~~ **Decided (20 Dec 2026):** yes. It shipped in Phase 3; the control plane is Phase 4.
 3. Do you plan to monetise this? If yes, the EU Cyber Resilience Act starts to apply. See doc 06.

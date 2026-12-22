@@ -34,7 +34,7 @@ infinity-void/
 │   ├── gateway/          # router, key extraction, middleware, proxy
 │   ├── headers/          # 429 + RateLimit header writers
 │   └── config/           # YAML load + validate (Phase 4: watch stream)
-├── api/proto/            # protobufs (Phase 3+)
+├── api/proto/            # protobufs (Phase 4; ratelimitd uses Envoy's published stubs)
 ├── deploy/
 │   ├── compose/          # docker-compose.yml, sample config
 │   └── helm/             # (Phase 4)
