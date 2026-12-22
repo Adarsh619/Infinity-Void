@@ -235,6 +235,7 @@
     - Call 3 returns `OVER_LIMIT` with `duration_until_reset > 0`.
   - `TestServiceShadow`: a shadow descriptor over its limit returns status `OK` with `shadow_over_limit == true`, and the overall code stays `OK`.
   - `TestServiceMixed`: in a request with three descriptors (no-match, ok, over), the statuses keep that order (`OK` without `current_limit`, `OK`, `OVER_LIMIT`), and the overall code is `OVER_LIMIT`.
+  - `TestServiceUnlimited`: an `unlimited: true` descriptor returns `OK` without `current_limit`, and a counting limiter records 0 calls.
   - `TestServiceUnknownDomain`: every status is `OK` and the `iv_rls_requests_total` label is `domain=unknown`.
   - `TestServiceCost`:
     - A descriptor `hits_addend` of 3 against a burst of 5 leaves `limit_remaining` 2.
@@ -261,7 +262,7 @@
   - **Validation:** check the request first (B12).
   - **Per request:** read `cfg := s.cur()` once. Time the request with `RLSDuration`.
   - **For each descriptor:**
-    1. Call `Match`. `nil` gives `OK` with outcome `no_match`, policy `none`.
+    1. Call `Match`. `nil` gives `OK` with outcome `no_match`, policy `none`. An `Unlimited` limit gives `OK` with outcome `ok`, policy `none`, and must not reach `Allow`: its Policy is zero, so `Allow` would return an error.
     2. Otherwise compute the cost (B13) and call `lim.Allow(context.WithoutCancel(ctx), BucketKey(...), l.Policy, cost)`.
     3. Map the decision as in B14.
     4. For a shadow deny, set `Code OK` and `ShadowOverLimit true`.

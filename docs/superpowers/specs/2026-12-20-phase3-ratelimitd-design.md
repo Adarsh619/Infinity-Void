@@ -133,6 +133,7 @@ domains:
       - `current_limit`: `{name, requests_per_unit, unit}` from the config.
       - `limit_remaining`: Remaining, clamped to the uint32 range.
       - `duration_until_reset`: ResetAfter.
+    - **Unlimited:** `OK` with no `current_limit`. The limiter is not called; the metric outcome is `ok` with policy `none`.
     - **Fail-open admit** (`Remaining == -1`): `OK`, with no `limit_remaining` and no `duration_until_reset`.
     - **Fail-closed deny:** `OVER_LIMIT`.
     - **Shadow:** behaviour 3.
