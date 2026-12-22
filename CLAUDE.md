@@ -64,7 +64,7 @@ The limiter engine (`internal/limiter`):
 
 - **`gcra.go`:** the pure GCRA math (TAT in µs). `NormalizeCost` caps cost at Burst+1 to prevent int64 overflow, and every store must apply it.
 - **`local/`:** an in-memory store with 64 mutex shards. Idle keys are removed by `Sweep`; each binary runs `SweepEvery`.
-- **`valkey/`:** the same math in one atomic Lua script (`gcra.lua`) using the server `TIME`. Keys look like `iv:{policy:key}`. Always build the client with `valkey.NewClient`: it sets `ContextTimeoutEnabled`, without which the per-call timeout does not bound a hung server, and reports failed connections. The store's own error can't say why, because the 5ms timeout ends before the dial does. Log both through `limiter.LogErrors`, at most one line per 30s.
+- **`valkey/`:** the same math in one atomic Lua script (`gcra.lua`) using the server `TIME`. Keys look like `iv:{policy:key}`. Always build the client with `valkey.NewClient`: it sets the login (`AuthFromEnv`: `IV_VALKEY_USERNAME`, `IV_VALKEY_PASSWORD`, `IV_VALKEY_TLS`), no retries (a retry would count twice) and `ContextTimeoutEnabled`, and reports failed connections. `Store.Allow` waits only `store_timeout`, but the call goes on in a goroutine for up to 2s: go-redis logs in with the caller's context, so a 5ms limit would keep a distant Valkey from ever being connected. Never bound the call itself by `store_timeout`. Log both kinds of error through `limiter.LogErrors`, at most one line per 30s.
 - **`tiered.go`:** the local stage, then the global stage. A local deny is final. On a store error, the policy's `FailOpen` decides. `Remaining: -1` means the counters are unknown, and no `X-RateLimit-*` headers are sent.
 
 Config is loaded by `internal/config`:
