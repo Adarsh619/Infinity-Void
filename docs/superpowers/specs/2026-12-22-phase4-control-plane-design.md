@@ -61,6 +61,7 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
 2. **Every write is one transaction** that first increments `state.seq`, then makes the change and adds one `audit_log` row. The increment locks the row, so writes happen one at a time. A failed write leaves no trace. In 4b, nodes watch `seq` for changes.
 3. **`audit_log` is append-only.** A trigger rejects `UPDATE`, `DELETE` and `TRUNCATE`. Config versions are never changed or deleted either.
 4. **Migrations** are numbered SQL files built into the binary. They run at startup under a Postgres advisory lock, so several copies can start together. A database newer than the binary is a startup error.
+   - Connect to Postgres directly: PgBouncer refuses the timeout settings `ivcontrol` sends unless it is told to ignore them.
 5. **Nothing secret is stored:** key hashes only, never a key or the pepper. `audit_log.target` holds ids and version numbers, never document contents.
 
 ### Admin API
@@ -135,7 +136,7 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
 |---|---|
 | Someone reaches the admin API from the network | Loopback by default; TLS required elsewhere (B6); admin keys (B7) |
 | A stolen admin key changes limits | The audit log names the key; revoke it and reload (B15); roll back the config (B9) |
-| An administrator hides a change | `audit_log` rejects edits (B3). A database superuser can still remove the trigger, so restrict that account |
+| An administrator hides a change | `audit_log` rejects edits (B3), and the API has no way around it. The role that owns the tables, which is `ivcontrol`'s own, and superusers can still drop the trigger, so guard `IV_DATABASE_URL` |
 | A leaked database backup exposes API keys | Hashes only; the pepper is not in the database (B5) |
 | A config points a route at an internal address | Admins are trusted to set upstreams; every version records who created it |
 | A bad config breaks every gateway at once | Validated before it is stored (B10); nodes keep the old config if it fails to load (4b) |

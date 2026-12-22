@@ -47,6 +47,14 @@ jobs:
         # ECR Public mirror: Docker Hub rate-limits shared GitHub runners (429 on pull).
         image: public.ecr.aws/valkey/valkey:8
         ports: ["6379:6379"]
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:18
+        ports: ["5432:5432"]
+        env:
+          POSTGRES_PASSWORD: test # throwaway database, gone after the job
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 2s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -55,6 +63,7 @@ jobs:
       - run: go test -race -tags=integration ./...
         env:
           VALKEY_ADDR: localhost:6379
+          IV_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
 
   fuzz:
     runs-on: ubuntu-latest

@@ -22,7 +22,8 @@ go test -run TestGCRARefill ./internal/limiter/ # single test
 go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags e2e to cover test/e2e)
 govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
-$env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...   # real Valkey
+docker run -d -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD=test --name iv-postgres public.ecr.aws/docker/library/postgres:18
+$env:VALKEY_ADDR="localhost:6380"; $env:IV_TEST_DATABASE_URL="postgres://postgres:test@localhost:15432/postgres"; go test -tags=integration ./...   # real Valkey and Postgres
 docker compose -f deploy/compose/docker-compose.yml up -d --build    # full stack on 127.0.0.1:8080 (check `logs gateway`: restart: unless-stopped hides a crash loop)
 go test -tags=e2e ./test/e2e/                   # needs the compose stack, Envoy and ratelimitd included
 docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys (ratelimitd reloads the same way)
