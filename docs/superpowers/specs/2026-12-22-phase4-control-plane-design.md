@@ -217,10 +217,10 @@ One Helm chart runs the whole system: `gateway`, `ratelimitd` (optional) and `iv
 
     | Variable | Meaning |
     |---|---|
-    | `IV_VALKEY_USERNAME`, `IV_VALKEY_PASSWORD` | Sent when connecting; never logged. A username without a password is an error |
+    | `IV_VALKEY_USERNAME`, `IV_VALKEY_PASSWORD` | Sent when connecting; the password is never logged. A username without a password is an error |
     | `IV_VALKEY_TLS` | `true` = TLS 1.2 or later with a verified certificate; `false` or unset = plain. Anything else is an error |
 
-    They are environment variables and not part of the config document, because that is stored in Postgres and readable by every viewer. Connecting may take longer than `store_timeout`; a slow TLS handshake must not keep the connection from ever being made.
+    They are environment variables and not part of the config document, because that is stored in Postgres and readable by every viewer. Connecting may take longer than `store_timeout`: TLS, login and the first script need several round trips. A request still waits only `store_timeout`, but its call goes on in the background for up to 2 seconds. So the connection gets made, and a request that timed out may still be counted, but only once. At most 3 such calls per connection can be under way (300 on a machine with up to 10 CPUs); beyond that a request gets a store error at once, so that an overloaded Valkey answers live requests instead of abandoned ones. Before this change, a Valkey more than about 1 to 2 ms away might never have been connected, with or without TLS.
 
 ### Release
 

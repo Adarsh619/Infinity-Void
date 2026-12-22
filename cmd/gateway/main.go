@@ -90,6 +90,10 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 		return err
 	}
 	keyhash.WarnDevPepper(log, os.Getenv(keyhash.EnvVar))
+	valkeyAuth, err := valkey.AuthFromEnv()
+	if err != nil {
+		return err
+	}
 
 	exporter, err := promexp.New()
 	if err != nil {
@@ -134,7 +138,7 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	}
 
 	valkeyLog := log.With("valkey", cfg.ValkeyAddr)
-	client := valkey.NewClient(cfg.ValkeyAddr, limiter.LogErrors(valkeyLog, "cannot connect to valkey", 30*time.Second))
+	client := valkey.NewClient(cfg.ValkeyAddr, valkeyAuth, limiter.LogErrors(valkeyLog, "cannot connect to valkey", 30*time.Second))
 	defer func() { _ = client.Close() }() // runs after shutdown: in-flight requests still reach Valkey
 
 	// shortcut: the local stage reuses the route policy, so it only denies once a key

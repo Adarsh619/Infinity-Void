@@ -119,7 +119,7 @@ func TestValkeyStoreHangs(t *testing.T) {
 		}
 	}()
 
-	c := NewClient(ln.Addr().String(), nil)
+	c := NewClient(ln.Addr().String(), Auth{}, nil)
 	t.Cleanup(func() { _ = c.Close() })
 	s := New(c, 5*time.Millisecond)
 
@@ -175,7 +175,7 @@ func TestDialErrorReported(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close() // nothing listens here now
 	got := make(chan error, 100)
-	c := NewClient(addr, func(err error) { got <- err })
+	c := NewClient(addr, Auth{}, func(err error) { got <- err })
 	t.Cleanup(func() { _ = c.Close() })
 	p := limiter.Policy{Name: "p", Rate: 1, Period: time.Second, Burst: 1}
 	if _, err := New(c, 5*time.Millisecond).Allow(context.Background(), "k", p, 1); err == nil {
@@ -203,7 +203,7 @@ func TestDialErrorTimeoutVersusCancel(t *testing.T) {
 		want int
 	}{"timed out": {expired, 1}, "cancelled": {cancelled, 0}} {
 		got := 0
-		c := NewClient("127.0.0.1:1", func(error) { got++ })
+		c := NewClient("127.0.0.1:1", Auth{}, func(error) { got++ })
 		if _, err := c.Options().Dialer(tc.ctx, "tcp", "127.0.0.1:1"); err == nil {
 			t.Fatalf("%s: dial worked", name)
 		}

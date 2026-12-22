@@ -34,7 +34,17 @@ These are known and documented rather than fixed:
 | API keys | Partner credentials | Shown once by `ivkey`. Only their hashes live in `keys.yaml`. | Revoke with `revoked: true`, then mint a new key. |
 | Admin keys | Access to the `ivcontrol` API; an admin can change every limit | Shown once by `ivkey`. Hashes live in `admin-keys.yaml`, which Git ignores. | Replace the entry and send SIGHUP to `ivcontrol`. |
 | `IV_NODE_KEY` | An admin key with the role `node`. It can read every config and all API key hashes, and add or overwrite rows in the list of nodes. It can change nothing else. The same data is cached in `-state-dir` (mode 0600), and whoever can write that file controls the node. | Environment of the gateway and `ratelimitd`; never logged. Its hash is in `admin-keys.yaml`. Compose has a **dev-only** default. | Add a second node key and send SIGHUP to `ivcontrol`. Restart the nodes with it, then remove the old entry and send SIGHUP again. |
+| `IV_VALKEY_USERNAME` / `IV_VALKEY_PASSWORD` | Login to Valkey. Whoever has it can reset or fill any bucket. | Environment of the gateway and `ratelimitd`. The password is never logged; Valkey names the user when it lacks a permission. Not needed for a Valkey without a password. | Add a second password to the Valkey user, restart the programs with it, then remove the old one. |
 | `IV_DATABASE_URL` / `PGPASSWORD` | Postgres access for `ivcontrol`. Its role owns the tables, so whoever holds it could remove the audit log's protection. | Environment of `ivcontrol`; never logged. Compose has a **dev-only** default (`IV_POSTGRES_PASSWORD`). | Change the role's password in Postgres, then restart `ivcontrol`. |
+
+### Valkey
+
+- **TLS:** set `IV_VALKEY_TLS=true` if Valkey is on another machine. The certificate is checked against the host name in `valkey_addr`. For a private authority on Linux, point `SSL_CERT_FILE` at its certificate.
+- **Least privilege:** a user of its own needs only this. Run it inside `valkey-cli`. It lasts only until Valkey restarts, unless you also save it (`ACL SAVE` with an ACL file, or `CONFIG REWRITE`) or put the user into the configuration:
+
+  ```
+  ACL SETUSER infinity-void on >PASSWORD ~iv:* -@all +eval +evalsha +get +set +time
+  ```
 
 ## Privacy
 
