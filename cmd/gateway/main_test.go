@@ -90,7 +90,7 @@ func TestRunLogsWhyValkeyFails(t *testing.T) {
 	defer cancel()
 	var logs bytes.Buffer // read only after run returns
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, func() {}, cfg, slog.New(slog.NewJSONHandler(&logs, nil))) }()
+	go func() { done <- run(ctx, func() {}, options{config: cfg}, slog.New(slog.NewJSONHandler(&logs, nil))) }()
 
 	// Longer than a refused connect takes on Windows (~2s).
 	served := 0

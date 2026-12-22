@@ -16,7 +16,9 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
 	"github.com/Adarsh619/infinity-void/internal/obs"
 )
@@ -323,5 +325,70 @@ func TestReloadRateLimitHeaders(t *testing.T) {
 	e.app.ServeHTTP(rec, r)
 	if rec.Header().Get("RateLimit") == "" || rec.Header().Get("X-RateLimit-Limit") != "" {
 		t.Fatalf("headers after reload = %v, want IETF only", rec.Header())
+	}
+}
+
+// Apply is Reload for a config that didn't come from files (Phase 4b).
+func TestApply(t *testing.T) {
+	e := newEnv(t)
+	parse := func(head string, routes ...string) *config.Config {
+		t.Helper()
+		c, err := config.Parse([]byte("valkey_addr: v:6379\napi_keys_file: keys.yaml\n" + head + "routes:\n" + strings.Join(routes, "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	keys := func(ids ...string) *keystore.Store {
+		t.Helper()
+		m := map[string]keystore.Key{}
+		for _, id := range ids {
+			m[hasher.Sum("plain-"+id)] = keystore.Key{ID: id, Tenant: "t"}
+		}
+		s, err := keystore.FromHashes(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a := func(burst int) string { return route("/a", e.upstream, "ip", "pa", burst) }
+	k := route("/k", e.upstream, "api_key", "pk", 100)
+
+	restart, err := e.app.Apply(parse("listen: ':9999'\n", a(1), k), keys("k2"))
+	if err != nil || strings.Join(restart, ",") != "listen" {
+		t.Fatalf("restart %v, err %v; want listen", restart, err)
+	}
+	if e.app.Config().Listen == ":9999" {
+		t.Error("Config() shows a listen address that isn't running")
+	}
+	if c := e.get("/k", "plain-k2"); c != 200 {
+		t.Errorf("new key: %d", c)
+	}
+	if c := e.get("/k", "plain-k1"); c != 401 {
+		t.Errorf("key from the old file: %d, want 401", c)
+	}
+	if first, second := e.get("/a"), e.get("/a"); first != 200 || second != 429 {
+		t.Errorf("burst 1: %d, %d", first, second)
+	}
+	if _, err := e.app.Apply(parse("", a(1), k), keys()); err != nil {
+		t.Fatal(err)
+	}
+	if c := e.get("/a"); c != 429 {
+		t.Errorf("after another Apply: %d, want 429: the bucket must survive", c)
+	}
+	if c := e.get("/k", "plain-k2"); c != 401 {
+		t.Errorf("with no keys at all: %d, want 401", c)
+	}
+	if _, err := e.app.Apply(parse("", a(1), k), keys("k3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.Apply(parse("", a(1), k), nil); err == nil {
+		t.Error("a config that needs keys was applied without a key store")
+	}
+	if c := e.get("/k", "plain-k3"); c != 200 {
+		t.Errorf("after a failed Apply: %d, want the old handler", c)
+	}
+	if ok, bad := e.reloads(t, "success"), e.reloads(t, "failure"); ok != 3 || bad != 1 {
+		t.Errorf("reloads: %d good, %d bad; want 3 and 1", ok, bad)
 	}
 }

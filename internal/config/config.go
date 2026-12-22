@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -83,7 +84,8 @@ type filePolicy struct {
 	Shadow   bool          `yaml:"shadow"`    // observe only: count denials, never enforce
 }
 
-// Load reads and parses the file at path.
+// Load reads and parses the file at path. A relative api_keys_file is looked
+// up next to it.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -92,6 +94,10 @@ func Load(path string) (*Config, error) {
 	c, err := Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	// "/..." isn't absolute for filepath on Windows, but it is meant to be.
+	if k := c.KeysFile; k != "" && !filepath.IsAbs(k) && !strings.HasPrefix(k, "/") {
+		c.KeysFile = filepath.Join(filepath.Dir(path), k)
 	}
 	return c, nil
 }

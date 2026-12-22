@@ -122,3 +122,35 @@ func TestLoadErrorsNeverQuoteTheFile(t *testing.T) {
 		}
 	}
 }
+
+func TestFromHashes(t *testing.T) {
+	s, err := FromHashes(map[string]Key{hashA: {ID: "a", Tenant: "t"}, hashR: {ID: "r", Tenant: "t", Revoked: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := s.Lookup(hashA); !ok || k != (Key{ID: "a", Tenant: "t"}) {
+		t.Errorf("Lookup = %+v, %v", k, ok)
+	}
+	if _, ok := s.Lookup(hashR); ok {
+		t.Error("revoked key found")
+	}
+	if s, err := FromHashes(nil); err != nil {
+		t.Errorf("no keys: %v, want a store that knows nobody", err)
+	} else if _, ok := s.Lookup(hashA); ok {
+		t.Error("an empty store found a key")
+	}
+	badHash := strings.Repeat("A", 64)
+	for name, keys := range map[string]map[string]Key{
+		"id":          {hashA: {ID: "a b", Tenant: "t"}},
+		"tenant":      {hashA: {ID: "a"}},
+		"hash":        {badHash: {ID: "a", Tenant: "t"}},
+		"repeated id": {hashA: {ID: "a", Tenant: "t"}, hashR: {ID: "a", Tenant: "t"}},
+	} {
+		_, err := FromHashes(keys)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), hashA) || strings.Contains(err.Error(), badHash) {
+			t.Errorf("%s: the error shows a hash: %v", name, err)
+		}
+	}
+}
