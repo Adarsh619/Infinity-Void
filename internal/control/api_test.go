@@ -176,7 +176,7 @@ func TestConfigLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := strings.Replace(string(raw), "api_keys_file: /etc/infinity-void/keys.yaml", "api_keys_file: keys.yaml", 1)
+	doc := string(raw) // the Compose file must be usable unchanged
 
 	v := want(t, a.do(adminKey, "POST", versions+"?comment=first+one", doc), 201, "")
 	if v["version"] != 1.0 || v["comment"] != "first one" || v["created_by"] != "alice" || v["active"] != false {

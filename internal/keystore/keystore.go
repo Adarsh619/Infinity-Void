@@ -20,7 +20,7 @@ type Key struct {
 	Revoked bool
 }
 
-// Store maps key hashes to identities. It is read-only after Load.
+// Store maps key hashes to identities. It is read-only once built.
 type Store struct {
 	byHash map[string]Key
 }
@@ -75,26 +75,46 @@ func Load(path string) (*Store, error) {
 		return nil, fmt.Errorf("keystore %s: no keys", path)
 	}
 
-	s := &Store{byHash: make(map[string]Key, len(f.Keys))}
-	ids := map[string]bool{}
+	s, ids := &Store{byHash: make(map[string]Key, len(f.Keys))}, map[string]bool{}
 	for i, k := range f.Keys {
-		switch {
-		case !ValidName(k.ID):
-			return nil, fmt.Errorf("keystore %s: keys[%d]: id must match %s", path, i, nameRe)
-		case !ValidName(k.Tenant):
-			return nil, fmt.Errorf("keystore %s: keys[%d] (%s): tenant must match %s", path, i, k.ID, nameRe)
-		case !ValidHash(k.Hash):
-			return nil, fmt.Errorf("keystore %s: keys[%d] (%s): hash must be 64 lowercase hex chars", path, i, k.ID)
-		case ids[k.ID]:
-			return nil, fmt.Errorf("keystore %s: duplicate id %q", path, k.ID)
+		if err := s.add(k.Hash, Key{ID: k.ID, Tenant: k.Tenant, Revoked: k.Revoked}, ids); err != nil {
+			return nil, fmt.Errorf("keystore %s: keys[%d]: %w", path, i, err)
 		}
-		if _, dup := s.byHash[k.Hash]; dup {
-			return nil, fmt.Errorf("keystore %s: keys[%d] (%s): duplicate hash", path, i, k.ID)
-		}
-		ids[k.ID] = true
-		s.byHash[k.Hash] = Key{ID: k.ID, Tenant: k.Tenant, Revoked: k.Revoked}
 	}
 	return s, nil
+}
+
+// FromHashes builds a store from hashes and their keys, with Load's checks.
+// No keys at all is valid here: every key is then unknown.
+func FromHashes(keys map[string]Key) (*Store, error) {
+	s, ids := &Store{byHash: make(map[string]Key, len(keys))}, map[string]bool{}
+	for hash, k := range keys {
+		if err := s.add(hash, k, ids); err != nil {
+			return nil, fmt.Errorf("API keys: %w", err)
+		}
+	}
+	return s, nil
+}
+
+// add checks one key and stores it. ids holds the ids so far. Errors never
+// quote the hash or an invalid id: either may be a misplaced plaintext key.
+func (s *Store) add(hash string, k Key, ids map[string]bool) error {
+	switch {
+	case !ValidName(k.ID):
+		return fmt.Errorf("id must match %s", nameRe)
+	case !ValidName(k.Tenant):
+		return fmt.Errorf("(%s): tenant must match %s", k.ID, nameRe)
+	case !ValidHash(hash):
+		return fmt.Errorf("(%s): hash must be 64 lowercase hex chars", k.ID)
+	case ids[k.ID]:
+		return fmt.Errorf("duplicate id %q", k.ID)
+	}
+	if _, dup := s.byHash[hash]; dup {
+		return fmt.Errorf("(%s): duplicate hash", k.ID)
+	}
+	ids[k.ID] = true
+	s.byHash[hash] = k
+	return nil
 }
 
 // Lookup returns the key for hash. Unknown and revoked keys both return false.

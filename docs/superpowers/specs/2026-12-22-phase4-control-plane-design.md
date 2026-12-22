@@ -191,7 +191,7 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
 34. **`api_keys_file`** in a config from the control plane only says that the gateway uses API keys; the keys come from the snapshot. No keys at all is valid: every key gets 401.
 35. **SIGHUP** does nothing in this mode except log that config comes from the control plane.
 36. **In file mode, a relative `api_keys_file`** is now looked up next to `gateway.yaml`, not in the working directory. The same document then works in both modes.
-37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`, which is 0 if the control plane has never answered. Alert when that time is more than 5 minutes ago. Applying a snapshot also counts in `iv_config_reloads_total`.
+37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`, which is 0 if the control plane has never answered. Alert when that time is more than 5 minutes ago. Applying a snapshot, or refusing one while running, also counts in `iv_config_reloads_total`.
 
 ## 4c decisions (detailed section to follow)
 

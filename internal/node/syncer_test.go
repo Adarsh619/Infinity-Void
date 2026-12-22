@@ -396,6 +396,11 @@ func TestSyncerHungPoll(t *testing.T) {
 }
 
 func TestSyncerPepperMismatch(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	m, err := obs.NewMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
@@ -408,6 +413,7 @@ func TestSyncerPepperMismatch(t *testing.T) {
 			return hold(r)
 		}}
 		s, logs := newSyncer(t, f, "")
+		s.m = m
 		if err := s.Start(ctx, func(Snapshot) error { t.Error("try called"); return nil }); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("Start = %v, want the context's error", err)
 		}
@@ -418,6 +424,19 @@ func TestSyncerPepperMismatch(t *testing.T) {
 			t.Errorf("log:\n%s", logs)
 		}
 	})
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		if m.Name == "iv_config_reloads_total" {
+			if dps := m.Data.(metricdata.Sum[int64]).DataPoints; len(dps) != 1 || dps[0].Value != 1 {
+				t.Errorf("reloads = %+v, want one failure", dps)
+			}
+			return
+		}
+	}
+	t.Error("the refusal isn't counted as a failed reload")
 }
 
 func TestSyncerWrongKind(t *testing.T) {

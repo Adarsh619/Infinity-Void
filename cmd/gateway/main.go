@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -23,21 +24,38 @@ import (
 	"github.com/Adarsh619/infinity-void/internal/app"
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
 	"github.com/Adarsh619/infinity-void/internal/limiter/valkey"
+	"github.com/Adarsh619/infinity-void/internal/node"
 	"github.com/Adarsh619/infinity-void/internal/obs"
 )
 
+const defaultConfig = "/etc/infinity-void/gateway.yaml"
+
+// options say where the config comes from: a file or the control plane.
+type options struct {
+	config  string // "" = defaultConfig, unless control.URL is set
+	control node.Options
+}
+
 func main() {
-	cfgPath := flag.String("config", "/etc/infinity-void/gateway.yaml", "path to gateway.yaml")
+	cfgPath := flag.String("config", "", "path to gateway.yaml (default "+defaultConfig+")")
+	control := node.AddFlags(flag.CommandLine)
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, stop, *cfgPath, log); err != nil {
+	var err error
+	if flag.NArg() > 0 { // flag stops at the first one and would ignore the flags after it
+		err = errors.New("unexpected argument; write boolean flags as -flag or -flag=false")
+	} else {
+		err = run(ctx, stop, options{config: *cfgPath, control: *control}, log)
+	}
+	if err != nil {
 		log.Error("gateway stopped", "err", err)
 		os.Exit(1)
 	}
@@ -48,18 +66,13 @@ const drainTimeout = 10 * time.Second
 
 // run serves until ctx ends; stop restores default signal handling so a
 // second Ctrl-C / SIGTERM during the drain exits at once.
-func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) error {
+func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	// Register SIGHUP before any slow startup work: an unhandled SIGHUP would
 	// terminate the process (e.g. a reload sent right after `compose up`).
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 
-	// Restart-only settings come from this first load; app re-reads the rest on reload.
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return err
-	}
 	hasher, err := keyhash.FromEnv() // always required: client IPs are hashed too
 	if err != nil {
 		return err
@@ -75,6 +88,37 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	metrics, err := obs.NewMetrics(mp)
 	if err != nil {
 		return err
+	}
+
+	// Restart-only settings come from this first config; the app applies the rest on every change.
+	var (
+		cfg    *config.Config
+		keys   *keystore.Store // control mode only
+		syncer *node.Syncer    // nil = run from files
+	)
+	if o.control.URL == "" {
+		o.config = cmp.Or(o.config, defaultConfig)
+		if cfg, err = config.Load(o.config); err != nil {
+			return err
+		}
+	} else {
+		if o.config != "" {
+			return errors.New("-config and -control-url exclude each other")
+		}
+		if syncer, err = node.New(o.control, "gateway", hasher, metrics, log); err != nil {
+			return err
+		}
+		go onSIGHUP(ctx, hup, func() { log.Info("SIGHUP: nothing to reload, config comes from the control plane") })
+		if err := syncer.Start(ctx, func(s node.Snapshot) (err error) {
+			if cfg, keys, err = fromSnapshot(s); err == nil {
+				// A safeguard: if the gateway can't be built from it, the cache may still work.
+				_, err = app.NewWith(cfg, keys, app.Deps{Preauth: local.New(nil), Hasher: hasher})
+			}
+			return err
+		}); err != nil {
+			log.Info("stopped before a config arrived")
+			return nil
+		}
 	}
 
 	valkeyLog := log.With("valkey", cfg.ValkeyAddr)
@@ -99,13 +143,23 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	if tracing {
 		deps.Propagator = propagation.TraceContext{} // continue the trace upstream
 	}
-	gw, err := app.New(cfgPath, deps)
+	var gw *app.App
+	if syncer == nil {
+		gw, err = app.New(o.config, deps)
+	} else {
+		gw, err = app.NewWith(cfg, keys, deps)
+	}
 	if err != nil {
 		return err
 	}
 	go loc.SweepEvery(ctx, 30*time.Second)
 	go pre.SweepEvery(ctx, 30*time.Second) // without this every client IP would stay in memory forever
-	go reloadOnSIGHUP(ctx, hup, gw, log)
+	if syncer == nil {
+		go onSIGHUP(ctx, hup, func() {
+			log.Info("SIGHUP: reloading config")
+			_, _ = gw.Reload() // logs and counts the result itself
+		})
+	}
 
 	var handler http.Handler = gw
 	if tracing {
@@ -131,6 +185,23 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 		go func() { errc <- s.ListenAndServe() }()
 	}
 	log.Info("gateway listening", "addr", cfg.Listen, "metrics", cfg.MetricsListen, "routes", len(cfg.Routes), "valkey", cfg.ValkeyAddr)
+
+	if syncer != nil {
+		syncCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			syncer.Run(syncCtx, func(s node.Snapshot) ([]string, error) {
+				cfg, keys, err := fromSnapshot(s)
+				if err != nil {
+					metrics.Reload(syncCtx, false) // Apply counts the rest
+					return nil, err
+				}
+				return gw.Apply(cfg, keys)
+			})
+		}()
+		defer func() { cancel(); <-done }() // it may be writing its cache
+	}
 
 	var serveErr error
 	select {
@@ -175,16 +246,28 @@ func newServer(addr string, h http.Handler) *http.Server {
 	}
 }
 
-// reloadOnSIGHUP re-reads gateway.yaml and keys.yaml on every SIGHUP.
-// app.Reload logs and counts success, failure and restart-required fields.
-func reloadOnSIGHUP(ctx context.Context, hup <-chan os.Signal, gw *app.App, log *slog.Logger) {
+// onSIGHUP calls f on every SIGHUP until ctx ends.
+func onSIGHUP(ctx context.Context, hup <-chan os.Signal, f func()) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-hup:
-			log.Info("SIGHUP: reloading config")
-			_, _ = gw.Reload()
+			f()
 		}
 	}
+}
+
+// fromSnapshot is what loading gateway.yaml and keys.yaml is in file mode.
+func fromSnapshot(s node.Snapshot) (*config.Config, *keystore.Store, error) {
+	cfg, err := config.Parse([]byte(s.Config))
+	if err != nil {
+		return nil, nil, err
+	}
+	byHash := make(map[string]keystore.Key, len(s.Keys))
+	for _, k := range s.Keys {
+		byHash[k.Hash] = keystore.Key{ID: k.ID, Tenant: k.Tenant}
+	}
+	keys, err := keystore.FromHashes(byHash)
+	return cfg, keys, err
 }

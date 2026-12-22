@@ -55,7 +55,7 @@ curl.exe -s -H $auth --data-binary "@deploy/compose/ratelimitd.yaml" "$api/v1/co
 - The answer is 201 with the new version. If the same document is already stored, it is 200 with the existing version.
 - `comment` is optional, up to 200 characters.
 - Uploading changes nothing else. A version is used only after you activate it.
-- In a `gateway` document, `api_keys_file` must be `keys.yaml` if it is set. The Compose `gateway.yaml` has a full path there, so change that line in a copy before you upload it.
+- In a `gateway` document, `api_keys_file` must be `keys.yaml` if it is set. The Compose `gateway.yaml` can be uploaded unchanged.
 
 ### List and download versions
 

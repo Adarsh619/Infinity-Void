@@ -293,6 +293,8 @@ func (s *Syncer) use(snap Snapshot, apply func(Snapshot) ([]string, error)) bool
 	var restart []string
 	if err == nil {
 		restart, err = apply(snap)
+	} else {
+		s.m.Reload(context.Background(), false) // apply counts its own failures
 	}
 	if err != nil {
 		s.log.Error("cannot use the control plane's config", "version", snap.Version, "running", s.report.Version, "err", err)

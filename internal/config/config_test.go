@@ -39,8 +39,8 @@ func TestLoadSample(t *testing.T) {
 	if c.Routes[1].Key != "api_key" || c.Routes[1].Policy.Period != time.Minute {
 		t.Fatalf("route 1 = %+v", c.Routes[1])
 	}
-	if c.KeysFile != "/etc/infinity-void/keys.yaml" {
-		t.Fatalf("KeysFile = %q", c.KeysFile)
+	if c.KeysFile != filepath.Join("..", "..", "deploy", "compose", "keys.yaml") {
+		t.Fatalf("KeysFile = %q, want it next to gateway.yaml", c.KeysFile)
 	}
 	if pa := c.Preauth; pa == nil || pa.Name != "preauth-ip" || pa.Rate != 50 || pa.Period != time.Second || pa.Burst != 100 {
 		t.Fatalf("Preauth = %+v", pa)
@@ -335,11 +335,35 @@ func TestParseMatchesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	parsed.KeysFile = filepath.Join(filepath.Dir(sample), parsed.KeysFile) // only Load knows where the file is
 	loaded, err := Load(sample)
 	if err != nil || !reflect.DeepEqual(parsed, loaded) {
 		t.Fatalf("Parse = %+v, Load = %+v, %v", parsed, loaded, err)
 	}
 	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Errorf("empty document: %v", err)
+	}
+}
+
+// A relative key file is looked up next to gateway.yaml, so that the same
+// document works from any working directory and in the control plane.
+func TestLoadRelativeKeysFile(t *testing.T) {
+	for in, want := range map[string]func(dir string) string{
+		"keys.yaml":                    func(dir string) string { return filepath.Join(dir, "keys.yaml") },
+		"sub/keys.yaml":                func(dir string) string { return filepath.Join(dir, "sub", "keys.yaml") },
+		"/etc/infinity-void/keys.yaml": func(string) string { return "/etc/infinity-void/keys.yaml" },
+	} {
+		p := write(t, "valkey_addr: v:6379\napi_keys_file: "+in+"\nroutes:"+validRoute)
+		c, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := want(filepath.Dir(p)); c.KeysFile != w {
+			t.Errorf("%s: KeysFile = %q, want %q", in, c.KeysFile, w)
+		}
+	}
+	c, err := Load(write(t, "valkey_addr: v:6379\nroutes:"+validRoute))
+	if err != nil || c.KeysFile != "" {
+		t.Errorf("no key file: %q, %v", c.KeysFile, err)
 	}
 }
