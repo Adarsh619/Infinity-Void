@@ -39,6 +39,8 @@ type Metrics struct {
 	rlsRequests    metric.Int64Counter
 	rlsDescriptors metric.Int64Counter
 	rlsDur         metric.Float64Histogram
+
+	controlRequests metric.Int64Counter
 }
 
 // NewMetrics creates the instruments on mp.
@@ -81,6 +83,10 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 	}
 	if m.rlsDur, err = meter.Float64Histogram("iv_rls_request_duration_seconds", metric.WithUnit("s"),
 		metric.WithDescription("ShouldRateLimit latency."), latencyBuckets); err != nil {
+		return nil, err
+	}
+	if m.controlRequests, err = meter.Int64Counter("iv_control_requests_total",
+		metric.WithDescription("Admin API requests by route pattern and status code.")); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -150,6 +156,15 @@ func (m *Metrics) RLSDuration(ctx context.Context, domain string, d time.Duratio
 		return
 	}
 	m.rlsDur.Record(ctx, d.Seconds(), metric.WithAttributes(attribute.String("domain", domain)))
+}
+
+// ControlRequest counts one admin API request. route is the endpoint's
+// pattern or "none", never the path.
+func (m *Metrics) ControlRequest(ctx context.Context, route string, code int) {
+	if m == nil {
+		return
+	}
+	m.controlRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route), attribute.Int("code", code)))
 }
 
 // Reload counts a config reload attempt.

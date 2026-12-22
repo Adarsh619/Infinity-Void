@@ -89,36 +89,41 @@ type fileLimit struct {
 	Unlimited       bool   `yaml:"unlimited"`
 }
 
-// Load reads path, applies defaults and validates the result.
+// Load reads and parses the file at path.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("rls config: %w", err)
 	}
+	c, err := Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("rls config %s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Parse decodes a ratelimitd.yaml document, applies defaults and validates it.
+func Parse(raw []byte) (*Config, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(raw, &root); err != nil {
-		return nil, fmt.Errorf("rls config %s: %w", path, err)
+		return nil, err
 	}
 	if root.Kind == 0 {
-		return nil, fmt.Errorf("rls config %s: file is empty", path)
+		return nil, errors.New("file is empty")
 	}
 	if err := rejectNulls(&root); err != nil {
-		return nil, fmt.Errorf("rls config %s: %w", path, err)
+		return nil, err
 	}
 	var f fileConfig
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true) // unsupported envoyproxy/ratelimit fields fail loudly
 	if err := dec.Decode(&f); err != nil {
-		return nil, fmt.Errorf("rls config %s: %w", path, err)
+		return nil, err
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("rls config %s: only one YAML document allowed", path)
+		return nil, errors.New("only one YAML document allowed")
 	}
-	c, err := build(f)
-	if err != nil {
-		return nil, fmt.Errorf("rls config %s: %w", path, err)
-	}
-	return c, nil
+	return build(f)
 }
 
 // rejectNulls fails on any null. A blank "value:" would otherwise widen a
