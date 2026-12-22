@@ -1,6 +1,6 @@
 # Phase 3 design: `ratelimitd` (Envoy RLS) and shadow mode
 
-> Status: **Draft for review** (20 Dec 2026). This is the spec that the Phase 3 plan implements: [plan](../plans/2026-12-20-phase3-ratelimitd.md).
+> Status: **Implemented** (22 Dec 2026). This is the spec that the Phase 3 plan implements: [plan](../plans/2026-12-20-phase3-ratelimitd.md).
 > Roadmap row ([02 · Architecture §8](../../02-architecture.md)): "`ratelimitd`: Envoy `rls.proto` v3 gRPC service, descriptors, shadow mode".
 
 ## Goal
@@ -109,7 +109,7 @@ domains:
       - An unknown domain.
       - A final node without a `rate_limit`.
     - A no-match descriptor gets status `OK` with no `current_limit`.
-11. **Bucket key:** `HMAC-SHA-256(pepper, domain ␀ k1 ␀ v1 ␀ k2 ␀ v2 …)` with `IV_KEY_PEPPER`.
+11. **Bucket key:** `HMAC-SHA-256(pepper, …)` with `IV_KEY_PEPPER`, over the domain and then each key and value. Every part is written as `<byte length>:<part>`, so no two descriptors join to the same string.
     - It uses the request's own values, so a key-only node gives one bucket per value.
     - Descriptor values are often IPs or user ids, so they never reach Valkey or the logs unhashed.
     - `IV_KEY_PEPPER` is required, and the dev-pepper WARN applies, as in the gateway.
@@ -119,14 +119,15 @@ domains:
 12. **Input limits.** Any of these returns gRPC `InvalidArgument` without touching the limiter:
     - more than 64 descriptors;
     - more than 16 entries in one descriptor;
-    - a `key` or `value` longer than 256 bytes, or containing ␀ (which keeps the bucket-key join unambiguous);
     - an empty `domain`;
     - `is_negative_hits` set;
     - a descriptor `hits_addend` of exactly 0. Envoy uses it for "check without counting", which the limiter can't do until Phase 5. Charging 1 instead would silently drain budgets.
     
     With Envoy's default `failure_mode_deny: false`, a rejected request is let through, so these cases must show up in `code="invalid"`.
     
-    The server also caps received messages at 64 KiB.
+    **A key or value is never a reason to reject.** Clients choose the values (headers, paths), and Envoy lets a request through when the call fails, so any rejected value would be a way around every limit in that call. Long values, NUL and invalid UTF-8 are therefore all accepted. Invalid UTF-8 is replaced with U+FFFD before hashing, because Envoy forwards header bytes unchanged and Go's protobuf decoder refuses them.
+
+    The server caps received messages at 4 MiB: 64 descriptors that each repeat a header of Envoy's default maximum size, 60 KiB. Raising `max_request_headers_kb` in Envoy can break this. gRPC rejects larger messages before our metrics see them.
 
     `quota_mode` is not checked: it exists only in Envoy's 1.41-dev docs, and the released stubs (v1.40.0) can't read it. Reject modes other than `DEFAULT` when upgrading to stubs that have it.
 13. **Cost:** the descriptor's `hits_addend` if set, else the request's `hits_addend`, else 1. `limiter.NormalizeCost` then caps the cost at Burst+1. An unset request value arrives as 0 and counts as 1.

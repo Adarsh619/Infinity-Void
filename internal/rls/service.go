@@ -17,13 +17,9 @@ import (
 	"github.com/Adarsh619/infinity-void/internal/obs"
 )
 
-// MaxRequestBytes is the gRPC receive limit to serve Service with.
-const MaxRequestBytes = 64 << 10
-
 const (
 	maxDescriptors = 64
 	maxEntries     = 16
-	maxPartLen     = 256 // bytes, per key and per value
 )
 
 var protoUnits = map[string]rlsv3.RateLimitResponse_RateLimit_Unit{
@@ -33,7 +29,8 @@ var protoUnits = map[string]rlsv3.RateLimitResponse_RateLimit_Unit{
 	"day":    rlsv3.RateLimitResponse_RateLimit_DAY,
 }
 
-// Service implements Envoy's rate-limit service (rls.proto v3).
+// Service implements Envoy's rate-limit service (rls.proto v3). Serve it with
+// ServerOptions.
 type Service struct {
 	rlsv3.UnimplementedRateLimitServiceServer
 	cur func() *Config
@@ -134,7 +131,8 @@ func (s *Service) decide(ctx context.Context, cfg *Config, domain, label string,
 	return st, nil
 }
 
-// validate bounds the work one request can cause, before any limiter call.
+// validate checks what the caller's route config controls. It must never reject
+// a key or value: clients choose those, and Envoy lets rejected requests through.
 func validate(req *rlsv3.RateLimitRequest) error {
 	if req.GetDomain() == "" {
 		return status.Error(codes.InvalidArgument, "domain is required")
@@ -153,13 +151,6 @@ func validate(req *rlsv3.RateLimitRequest) error {
 		}
 		if n := len(d.GetEntries()); n > maxEntries {
 			return status.Errorf(codes.InvalidArgument, "descriptors[%d]: %d entries, at most %d allowed", i, n, maxEntries)
-		}
-		for j, e := range d.GetEntries() {
-			for _, part := range []string{e.GetKey(), e.GetValue()} {
-				if len(part) > maxPartLen || strings.Contains(part, "\x00") { // NUL separates BucketKey's parts
-					return status.Errorf(codes.InvalidArgument, "descriptors[%d].entries[%d]: key and value must be at most %d bytes with no NUL", i, j, maxPartLen)
-				}
-			}
 		}
 	}
 	return nil

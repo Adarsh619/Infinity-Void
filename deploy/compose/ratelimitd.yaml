@@ -1,0 +1,14 @@
+# ratelimitd config: the limits Envoy asks about (see envoy.yaml for the caller).
+# Fields and rules: docs/superpowers/specs/2026-12-20-phase3-ratelimitd-design.md
+grpc_listen: ":8081"
+valkey_addr: "valkey:6379"
+# store_timeout: 5ms        # default
+metrics_listen: ":9091"
+domains:
+  - domain: edge
+    descriptors:
+      - key: test_id # no value: one bucket per value
+        rate_limit: {unit: minute, requests_per_unit: 5}
+      - key: shadow_id
+        shadow_mode: true # counted, never enforced
+        rate_limit: {unit: minute, requests_per_unit: 5}

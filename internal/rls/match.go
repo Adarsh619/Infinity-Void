@@ -1,6 +1,7 @@
 package rls
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
@@ -44,12 +45,15 @@ func pick(nodes []*Node, e Entry) *Node {
 }
 
 // BucketKey hashes a request descriptor into its bucket key; values are often
-// IPs or user ids. Callers must reject NUL in keys and values, or two descriptors
-// could join to the same string (config domains cannot contain NUL).
+// IPs or user ids. Each part carries its length, so no two descriptors join
+// to the same string. Changing the format resets every live bucket.
 func BucketKey(h *keyhash.Hasher, domain string, entries []Entry) string {
-	parts := []string{domain}
+	var b strings.Builder
+	add := func(s string) { b.WriteString(strconv.Itoa(len(s)) + ":" + s) }
+	add(domain)
 	for _, e := range entries {
-		parts = append(parts, e.Key, e.Value)
+		add(e.Key)
+		add(e.Value)
 	}
-	return h.Sum(strings.Join(parts, "\x00"))
+	return h.Sum(b.String())
 }

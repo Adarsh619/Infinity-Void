@@ -20,6 +20,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
@@ -264,14 +266,10 @@ func TestServiceRejectsOversized(t *testing.T) {
 	bad := map[string]*rlsv3.RateLimitRequest{
 		"65 descriptors": request(many(65)...),
 		"17 entries":     request(desc(strings.Split(strings.Repeat("k,v,", 17), ",")[:34]...)),
-		"257-byte key":   request(desc(strings.Repeat("k", 257), "v")),
-		"257-byte value": request(desc("k", strings.Repeat("v", 257))),
-		"NUL in key":     request(desc("k\x00", "v")),
-		"NUL in value":   request(desc("k", "\x00v")),
 		"negative hits":  request(negative),
 		"zero hits":      request(checkOnly),
 		"no domain":      {Descriptors: many(1)},
-		"bad after good": request(desc("k", "v"), desc("k", "\x00")),
+		"bad after good": request(desc("k", "v"), negative),
 	}
 	l := &stub{d: limiter.Decision{Allowed: true}}
 	s, r := service(t, perHour(t, "{key: k, "+limit+"}"), l)
@@ -283,13 +281,12 @@ func TestServiceRejectsOversized(t *testing.T) {
 	if l.calls != 0 {
 		t.Errorf("limiter called %d times for invalid requests", l.calls)
 	}
-	if got := counts(t, r, "iv_rls_requests_total"); got["code=invalid,domain=d"] != 9 || got["code=invalid,domain=unknown"] != 1 {
+	if got := counts(t, r, "iv_rls_requests_total"); got["code=invalid,domain=d"] != 5 || got["code=invalid,domain=unknown"] != 1 {
 		t.Errorf("iv_rls_requests_total = %v", got)
 	}
 	// The limits themselves are allowed.
 	atLimit := request(many(64)...)
 	atLimit.Descriptors[0] = desc(strings.Split(strings.Repeat("k,v,", 16), ",")[:32]...)
-	atLimit.Descriptors[1] = desc("k", strings.Repeat("v", 256))
 	call(t, s, atLimit)
 }
 
@@ -394,10 +391,12 @@ func TestServiceDurationLabel(t *testing.T) {
 	t.Error("no duration recorded")
 }
 
-func TestServiceGRPC(t *testing.T) {
-	s, _ := service(t, perHour(t, "{key: k, "+limit+"}"), local.New(nil))
+// connect serves c over an in-memory connection with the production options.
+func connect(t *testing.T, c *Config) (*grpc.ClientConn, context.Context) {
+	t.Helper()
+	s, _ := service(t, c, local.New(nil))
 	ln := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer(grpc.MaxRecvMsgSize(MaxRequestBytes))
+	srv := grpc.NewServer(ServerOptions()...)
 	rlsv3.RegisterRateLimitServiceServer(srv, s)
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(srv.Stop)
@@ -408,12 +407,57 @@ func TestServiceGRPC(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	client := rlsv3.NewRateLimitServiceClient(conn)
-	if resp, err := client.ShouldRateLimit(ctx, request(desc("k", "v"))); err != nil || resp.OverallCode != ok {
-		t.Fatalf("got %v, %v", resp, err)
+	t.Cleanup(cancel)
+	return conn, ctx
+}
+
+// Envoy lets a request through when this call errors, so no descriptor value,
+// which clients control, may cause an error: it must be limited like any other.
+func TestServiceHostileValuesStillLimited(t *testing.T) {
+	conn, ctx := connect(t, perHour(t, "{key: k, rate_limit: {unit: hour, requests_per_unit: 1}}"))
+	for name, v := range map[string]string{
+		"plain":         "v",
+		"empty":         "",
+		"60 KiB":        strings.Repeat("v", 60<<10), // Envoy's default header limit
+		"NUL":           "a\x00b",
+		"invalid UTF-8": "a\xff\xfeb",
+	} {
+		// The same value in many descriptors, as when several rules use one header.
+		var ds []*commonv3.RateLimitDescriptor
+		for range 40 {
+			ds = append(ds, desc("other", v))
+		}
+		req := request(append(ds, desc("k", v))...)
+		for i, want := range []rlsv3.RateLimitResponse_Code{ok, over} {
+			resp := &rlsv3.RateLimitResponse{}
+			// Go's own marshaller refuses invalid UTF-8; Envoy's doesn't.
+			err := conn.Invoke(ctx, rlsv3.RateLimitService_ShouldRateLimit_FullMethodName, req, resp, grpc.ForceCodec(envoyCodec{}))
+			if err != nil || resp.OverallCode != want {
+				t.Errorf("%s, call %d: %v, %v, want %v", name, i+1, resp.GetOverallCode(), err, want)
+			}
+		}
 	}
-	if _, err := client.ShouldRateLimit(ctx, request(desc("k", strings.Repeat("v", 70<<10)))); status.Code(err) != codes.ResourceExhausted {
-		t.Fatalf("70 KiB request: %v, want ResourceExhausted", err)
+}
+
+// envoyCodec marshals like Envoy: string bytes go out as they are.
+type envoyCodec struct{}
+
+func (envoyCodec) Name() string { return "proto" }
+
+func (envoyCodec) Unmarshal(b []byte, v any) error { return proto.Unmarshal(b, v.(proto.Message)) }
+
+func (envoyCodec) Marshal(v any) ([]byte, error) {
+	str := func(b []byte, n protowire.Number, s string) []byte {
+		return protowire.AppendString(protowire.AppendTag(b, n, protowire.BytesType), s)
 	}
+	req := v.(*rlsv3.RateLimitRequest)
+	out := str(nil, 1, req.Domain)
+	for _, d := range req.Descriptors {
+		var desc []byte
+		for _, e := range d.Entries {
+			desc = str(desc, 1, string(str(str(nil, 1, e.Key), 2, e.Value)))
+		}
+		out = str(out, 2, string(desc))
+	}
+	return out, nil
 }

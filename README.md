@@ -8,7 +8,7 @@ A distributed rate limiter and API gateway, written in Go. The gateway runs limi
 
 The same engine also runs as a gRPC rate-limit service that Envoy can call.
 
-> Status: **Phase 1 complete**: the rate-limit engine and a gateway walking skeleton. See the [documentation index](docs/README.md).
+> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. The control plane is next. See the [documentation index](docs/README.md).
 
 ## Quick start
 
@@ -55,6 +55,27 @@ Add the printed entry to `keys.yaml` and reload the gateway (SIGHUP, see below);
 
   A bad file is rejected and the old config keeps serving. A change to `listen`, `valkey_addr`, `store_timeout` or `metrics_listen` is logged as "restart required" and only takes effect after a restart.
 - **Tracing (optional):** set `OTEL_EXPORTER_OTLP_ENDPOINT` (for example `http://otel-collector:4318`) to export traces over OTLP/HTTP.
+
+### Shadow mode
+
+Add `shadow: true` to a policy in `gateway.yaml` to try a limit without enforcing it. Requests over the limit still pass, and `iv_shadow_denials_total` counts them.
+
+### Envoy (`ratelimitd`)
+
+`ratelimitd` runs the same engine as an Envoy rate-limit service (`rls.proto` v3). The stack includes an Envoy that uses it:
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code} " -H "X-Test-Id: me" "http://localhost:10000/rl?[1-7]"       # 200 x5, then 429 x2
+curl.exe -s -o NUL -w "%{http_code} " -H "X-Test-Id: me" "http://localhost:10000/shadow?[1-7]"   # shadow mode: always 200
+```
+
+- **Limits:** [`deploy/compose/ratelimitd.yaml`](deploy/compose/ratelimitd.yaml) uses a subset of [envoyproxy/ratelimit](https://github.com/envoyproxy/ratelimit)'s format: `domain`, nested `descriptors`, `key`, `value`, `shadow_mode` and `rate_limit` (`name`, `unit`, `requests_per_unit`, `unlimited`). It adds `burst` (default: `requests_per_unit`) and `fail_open` (default: `true`). Units are `second`, `minute`, `hour` and `day`.
+- **Not supported:** `replaces`, `detailed_metric`, `value_to_metric`, `share_threshold`, `*` wildcards, and week, month or year units are rejected when the file loads. Limit overrides sent by Envoy are ignored.
+- **Check-only requests** (a descriptor `hits_addend` of 0) are rejected. With `failure_mode_deny: false`, Envoy then lets the request through, so those rules aren't enforced.
+- **Your own Envoy:** copy the `ratelimit` filter, the `ratelimitd` cluster and a route's `rate_limits` from [`deploy/compose/envoy.yaml`](deploy/compose/envoy.yaml). The filter's `domain` must match one in `ratelimitd.yaml`.
+- **No authentication:** anyone who can reach the gRPC port (8081) can spend quota. Keep it on a private network.
+- **Metrics and health:** `http://localhost:19091/metrics` and `/healthz`. `/healthz` and the gRPC health check are liveness only.
+- **Reload:** as for the gateway, with `kill -s HUP ratelimitd`. A change to `grpc_listen`, `metrics_listen`, `valkey_addr` or `store_timeout` needs a restart.
 
 ## Development
 
