@@ -1,6 +1,6 @@
 # Phase 4 design: control plane
 
-> Status: **Draft for review** (22 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
+> Status: **4a done, 4b approved** (22 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
 > Roadmap row: "Control plane: Postgres, admin API, policy versions, push to gateways, Helm chart".
 
 ## Why
@@ -14,10 +14,10 @@ Phase 4 is too large for one plan. Each part produces working, mergeable softwar
 | Plan | Scope | Usable result |
 |---|---|---|
 | **4a** ([plan](../plans/2026-12-22-phase4a-control-plane-store-and-api.md)) | Postgres store, admin API, config versions, API keys, audit log, `ivcontrol` binary | Manage and audit config and keys with `curl`; gateways still read files |
-| **4b** | Gateways and `ratelimitd` fetch the active config and keys from `ivcontrol`, and report what they run | One change reaches every node within seconds |
+| **4b** ([plan](../plans/2026-12-22-phase4b-nodes-follow-control-plane.md)) | Gateways and `ratelimitd` fetch the active config and keys from `ivcontrol`, and report what they run | One change reaches every node within seconds |
 | **4c** | Helm chart, published images, readiness, network policy, secrets from a secret manager | The whole system runs on Kubernetes |
 
-This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a depends on. Each gets its own detailed section before its plan is written, as in Phase 2.
+This document specifies 4a and 4b in full. For 4c it fixes the main decisions; its detailed section comes before its plan, as in Phase 2.
 
 ## Out of scope (Phase 4)
 
@@ -117,13 +117,81 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
     - Further errors are counted and logged at most once every 30 seconds, with the number since the last line.
     - Failed connections get their own line, throttled the same way, with the real reason (such as `connection refused`). The limiter's own error can't show it: the 5 ms store timeout ends before the connection attempt does.
 
-## 4b decisions (detailed section to follow)
+## 4b: nodes follow the control plane
 
-- **Endpoint:** `GET /v1/nodes/snapshot?kind=`, role `node`. It returns the active document, plus `keys.yaml` for gateways, with an `ETag` over both. With `If-None-Match` it holds the request for up to 30 seconds until something changes.
-- **Files, not a new config path:** the node writes each snapshot to its own directory and loads it with the existing loaders. A snapshot that fails to load is reported and the previous one keeps running.
-- **Control plane down:** nodes keep running, and restart from the last snapshot on disk. A key revoked during an outage keeps working until the node reconnects.
-- **Pepper check:** the snapshot carries `HMAC(pepper, "iv-pepper-check")`. A node with a different pepper refuses the snapshot with a clear error, instead of rejecting every API key.
-- **Fleet view:** `GET /v1/nodes` shows each node's version, last contact and last error.
+A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its config, and a gateway its API keys, from `ivcontrol` instead of local files. Running from files stays the default and works as before.
+
+### Assumptions (rule on these at review)
+
+9. **One endpoint, `POST /v1/nodes/poll`, both fetches and reports.** This replaces the earlier idea of `GET /v1/nodes/snapshot` with an `ETag`. A node says what it runs in the same call that asks for news, so the fleet view needs no second endpoint.
+10. **A snapshot is one JSON document, cached in one file.** This replaces the earlier idea of a directory of YAML files per snapshot. One file can be replaced atomically, so config and keys can't get mixed up. The node still checks the config with `config.Parse` or `rls.Parse`, the same code that reads local files.
+11. **Every gateway gets the same config and all active key hashes.** Different configs for different groups of gateways, and gradual rollouts, are out of scope. Run a second `ivcontrol` for a separate group.
+12. **A node without the control plane keeps working, and so do keys revoked in the meantime.** The alternative, refusing traffic, would make the control plane a single point of failure.
+
+### Snapshot and polling
+
+19. **The snapshot** holds `etag`, `kind`, `version`, `config` (the active YAML document), `pepper_check` and, for gateways, `keys`: `id`, `tenant` and `hash` of every key that isn't revoked, ordered by id.
+    - It is read in one database transaction, so the parts belong together.
+    - `etag` is the SHA-256 of all other fields. The same content always has the same `etag`, on every copy of `ivcontrol`.
+20. **`POST /v1/nodes/poll`**, role `node`. The body is JSON of at most 16 KiB, because escaping can make a 1,000-byte error several times longer:
+
+    | Field | Meaning |
+    |---|---|
+    | `kind` | `gateway` or `ratelimitd` |
+    | `node` | The node's name, 1 to 253 of `[A-Za-z0-9._-]` |
+    | `etag` | The last snapshot the node received, whether or not it could use it; empty at first |
+    | `version` | The config version it is running; 0 if none |
+    | `error` | Why it couldn't use the snapshot in `etag`; empty if it could. Cut to 1,000 bytes |
+    | `restart_required` | Settings that changed but need a restart, at most 20 names of 64 bytes |
+
+    - **200** with the snapshot, at once, if its `etag` differs from the node's.
+    - **204** if nothing changed for 25 seconds.
+    - **404 `no_active_config`** if no version of that kind was active for 25 seconds.
+    - **503** if Postgres doesn't answer.
+21. **A change reaches a waiting node within about 2 seconds.** While a poll waits, `ivcontrol` reads `state.seq` once a second for each. It builds a new snapshot only when `seq` has moved, and once for all nodes of that kind. This works with several copies of `ivcontrol`, and a waiting poll holds no database connection.
+22. **When `ivcontrol` shuts down,** waiting polls get 204 at once, so they don't use up the 10-second drain.
+
+### Roles
+
+23. **`node`** is a third role in the admin key file. A node key may only poll. A `viewer` may not poll, because a snapshot contains key hashes. An `admin` may do everything. A key removed during a wait gets 401 instead of the next snapshot.
+
+### Fleet view
+
+24. **Each poll updates one row** in a new table, `nodes`: `kind`, `name`, `version`, `error`, `restart_required`, `key_id` (the node key it used) and `last_seen`. The key is `(kind, name)`. This doesn't change `state.seq` and isn't audited. Rows not seen for 7 days are deleted.
+25. **`GET /v1/nodes`**, role `viewer`, lists them by kind and name, each with `active_version`, so a node that lags is easy to spot. A connected node is seen at least every 30 seconds.
+26. **Request log:** polls answered with 204 aren't logged. They would be two lines a minute for every node.
+
+### The node
+
+27. **Settings,** the same for both programs:
+
+    | Setting | Default |
+    |---|---|
+    | `-control-url` | empty: run from files |
+    | `-control-allow-plaintext` | false |
+    | `-node-name` | the host name |
+    | `-state-dir` | empty: no cache, with a WARN |
+    | `IV_NODE_KEY` | required with `-control-url`; never logged |
+
+    - `-config` and `-control-url` together are an error, so it is never unclear which one counts.
+    - An `http://` URL is refused unless its host is loopback or `-control-allow-plaintext` is set. A user name, password, query or fragment in the URL is an error, and the error doesn't repeat it.
+    - Redirects aren't followed, so the node key goes to the configured host only.
+28. **Starting:**
+    1. Ask the control plane, for up to 5 seconds.
+    2. If that brings no usable snapshot, use the cached one, and log a WARN with its age.
+    3. Without a usable cache, keep asking, and log why. No port is open until a config arrives.
+29. **Running:** the node polls again as soon as a poll ends.
+    - After an error it waits 1 second, doubling up to 30, with random variation. The first success resets this.
+    - A poll that takes longer than 35 seconds is an error.
+    - Errors are logged at most once every 30 seconds, and the recovery is logged too.
+30. **Applying a snapshot** is all or nothing, like SIGHUP. If it doesn't load, the old one keeps running, and the next poll reports why. The node doesn't fetch the same broken snapshot again.
+31. **Settings that need a restart** (`listen`, `valkey_addr` and the others listed in Phases 2 and 3) keep their running values. The node logs and reports them.
+32. **The cache** is `snapshot-<kind>.json` in `-state-dir`, with mode 0600. It is replaced atomically, and only after the snapshot has been applied. If it can't be written, the node logs a WARN and keeps running.
+33. **`pepper_check`** is `HMAC(pepper, "iv-pepper-check")`. A node with another pepper refuses the snapshot with an error that names `IV_KEY_PEPPER`. This applies to the cache too. Without the check, every API key would get 401 for no visible reason.
+34. **`api_keys_file`** in a config from the control plane only says that the gateway uses API keys; the keys come from the snapshot. No keys at all is valid: every key gets 401.
+35. **SIGHUP** does nothing in this mode except log that config comes from the control plane.
+36. **In file mode, a relative `api_keys_file`** is now looked up next to `gateway.yaml`, not in the working directory. The same document then works in both modes.
+37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`. Alert when that time is more than 5 minutes ago. Applying a snapshot also counts in `iv_config_reloads_total`.
 
 ## 4c decisions (detailed section to follow)
 
@@ -142,3 +210,7 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
 | A leaked database backup exposes API keys | Hashes only; the pepper is not in the database (B5) |
 | A config points a route at an internal address | Admins are trusted to set upstreams; every version records who created it |
 | A bad config breaks every gateway at once | Validated before it is stored (B10); nodes keep the old config if it fails to load (4b) |
+| A stolen node key (4b) | It can read configs and key hashes, which are useless without the pepper, and add or overwrite rows in the fleet view; give each node its own key, so that `key_id` shows it. It can't change anything else (B23). Replace it in the admin key file and reload |
+| Someone poses as the control plane (4b) | TLS, required beyond loopback unless switched off explicitly; no redirects (B27) |
+| The control plane is down for long (4b) | Nodes keep running, also after a restart if they have a cache (B28, B32). Revoked keys keep working until the node reconnects, so alert on the last success (B37) |
+| Someone changes the cache file (4b) | It has the same trust as `gateway.yaml` and `keys.yaml`: whoever can write it controls the node. Mode 0600 (B32) |

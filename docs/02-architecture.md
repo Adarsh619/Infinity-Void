@@ -116,7 +116,7 @@ API keys are stored as **HMAC-SHA-256 with a secret pepper**, never in plain tex
 | **1** | **Engine (local + Valkey GCRA + tiered) + gateway walking skeleton + Compose** | [plan](superpowers/plans/2026-12-16-phase1-engine-and-gateway.md) |
 | 2 | API-key auth (HMAC), multi-dimension keys (IP / key / tenant / route), config hot reload, OpenTelemetry metrics and traces | [2a](superpowers/plans/2026-12-16-phase2a-auth-and-keys.md), [2b](superpowers/plans/2026-12-17-phase2b-reload-and-observability.md), [2c](superpowers/plans/2026-12-20-phase2c-hardening-and-headers.md) |
 | 3 | `ratelimitd`: Envoy `rls.proto` v3 gRPC service, descriptors, shadow mode | [plan](superpowers/plans/2026-12-20-phase3-ratelimitd.md) |
-| 4 | Control plane: Postgres, admin API, policy versions, push to gateways, Helm chart | [design](superpowers/specs/2026-12-22-phase4-control-plane-design.md), [4a plan](superpowers/plans/2026-12-22-phase4a-control-plane-store-and-api.md) |
+| 4 | Control plane: Postgres, admin API, policy versions, push to gateways, Helm chart | [design](superpowers/specs/2026-12-22-phase4-control-plane-design.md), [4a plan](superpowers/plans/2026-12-22-phase4a-control-plane-store-and-api.md), [4b plan](superpowers/plans/2026-12-22-phase4b-nodes-follow-control-plane.md) |
 | 5 | AI gateway: token cost reserve and settle, per-tenant dollar budgets, streaming settle, MCP route with per-tool limits | later plan |
 | 5b | Calendar quotas (fixed windows for monthly limits), a sliding-window-counter policy type, Gradient2 concurrency limiter per upstream (load shedding returns 503, client limits 429) | later plan |
 | 6 | Hardening: k6 open-loop benchmarks, toxiproxy chaos, fuzzing, SLSA L3 signed releases, Gateway API-style config | later plan |

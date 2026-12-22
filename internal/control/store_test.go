@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -108,6 +109,10 @@ func actions(t *testing.T, s *Store) (out []string) { // oldest first
 }
 
 func TestMigrateTwiceAndConcurrently(t *testing.T) {
+	files, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
 	u := newURL(t)
 	var wg sync.WaitGroup
 	for range 5 {
@@ -126,8 +131,8 @@ func TestMigrateTwiceAndConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if n := count(t, s, "SELECT count(*) FROM schema_migrations"); n != 1 {
-		t.Errorf("%d migrations recorded, want 1", n)
+	if n := count(t, s, "SELECT count(*) FROM schema_migrations"); n != int64(len(files)) {
+		t.Errorf("%d migrations recorded, want %d", n, len(files))
 	}
 	if err := s.Ping(context.Background()); err != nil {
 		t.Error(err)

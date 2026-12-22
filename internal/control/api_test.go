@@ -31,6 +31,7 @@ const (
 	adminKey   = "ADMIN-KEY-FOR-TESTS"
 	viewerKey  = "VIEWER-KEY-FOR-TESTS"
 	revokedKey = "REVOKED-KEY-FOR-TESTS"
+	nodeKey    = "NODE-KEY-FOR-TESTS"
 	otherKey   = "PARTNER-KEY-FOR-TESTS" // a role the API doesn't know
 )
 
@@ -49,7 +50,7 @@ func newAPI(t *testing.T) *testAPI {
 		t.Fatal(err)
 	}
 	keys := "keys:\n"
-	for _, k := range [][3]string{{"alice", "admin", adminKey}, {"vic", "viewer", viewerKey}, {"old", "admin", revokedKey}, {"shop", "partner", otherKey}} {
+	for _, k := range [][3]string{{"alice", "admin", adminKey}, {"vic", "viewer", viewerKey}, {"old", "admin", revokedKey}, {"edge", "node", nodeKey}, {"shop", "partner", otherKey}} {
 		keys += fmt.Sprintf("  - {id: %s, tenant: %s, hash: %s, revoked: %v}\n", k[0], k[1], h.Sum(k[2]), k[2] == revokedKey)
 	}
 	p := filepath.Join(t.TempDir(), "admin-keys.yaml")
@@ -148,10 +149,16 @@ func TestRolesOnEveryRoute(t *testing.T) {
 		if rec := a.do("", method, fill.Replace(path), "{}"); rec.Code != 401 {
 			t.Errorf("%s without a key: %d, want 401", rt.pattern, rec.Code)
 		}
-		if rec := a.do(viewerKey, method, fill.Replace(path), "{}"); (rec.Code == 403) != (rt.role == "admin") {
+		if rec := a.do(viewerKey, method, fill.Replace(path), "{}"); (rec.Code == 403) != (rt.role != "viewer") {
 			t.Errorf("%s (%s) as viewer: %d", rt.pattern, rt.role, rec.Code)
 		}
-		if method != "GET" && rt.role != "admin" {
+		if rec := a.do(nodeKey, method, fill.Replace(path), "{}"); (rec.Code == 403) != (rt.role != "node") {
+			t.Errorf("%s (%s) as node: %d", rt.pattern, rt.role, rec.Code)
+		}
+		if rt.role == "node" && rt.pattern != "POST /v1/nodes/poll" {
+			t.Errorf("%s is open to nodes", rt.pattern)
+		}
+		if method != "GET" && rt.role == "viewer" {
 			t.Errorf("%s changes things but is open to %s", rt.pattern, rt.role)
 		}
 	}

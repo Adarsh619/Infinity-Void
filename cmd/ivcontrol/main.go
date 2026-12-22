@@ -134,7 +134,9 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	}
 	defer store.Close() // runs after the drain: in-flight requests still reach Postgres
 
-	api := newServer(control.NewAPI(store, admins.Load, hasher, metrics, log), log)
+	handler := control.NewAPI(store, admins.Load, hasher, metrics, log)
+	api := newServer(handler, log)
+	api.RegisterOnShutdown(handler.StopWaiting)
 	api.TLSConfig = tlsCfg
 	ln, err := net.Listen("tcp", o.listen)
 	if err != nil {
