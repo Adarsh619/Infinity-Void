@@ -85,10 +85,10 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
    | `GET /v1/audit?before=&limit=` | viewer | Audit entries |
 
 9. **Creating a version doesn't use it.** Upload, review, then activate. Rolling back is activating an older version. `expected` is `0` when nothing is active yet.
-10. **Documents are validated on upload** with `config.Parse` or `rls.Parse`, the gateway's own loaders. An invalid one gets 400 with the loader's message, which never repeats a value that could be a credential. In a `gateway` document, `api_keys_file` must be `keys.yaml` if it is set, because 4b delivers that file.
-11. **Limits:** request bodies up to 1 MiB, JSON bodies up to 4 KiB with unknown fields rejected, and comments up to 200 characters.
+10. **Documents are validated on upload** with `config.Parse` or `rls.Parse`, the gateway's own loaders. An invalid one gets 400 with the loader's message, cut to 1,000 bytes. As in the gateway's log, it never repeats `upstream` or `valkey_addr`, the two fields where a password could plausibly stand; other values are quoted to help find the mistake. In a `gateway` document, `api_keys_file` must be `keys.yaml` if it is set, because 4b delivers that file.
+11. **Limits:** config documents up to 128 KiB (hundreds of routes; the YAML library's duplicate check takes about 1 second at that size and minutes at 1 MiB), JSON bodies up to 4 KiB with unknown fields rejected, and comments up to 200 characters.
 12. **Errors** are JSON: `{"error":"<code>","detail":"<text>"}`. A database error is logged and returned as 503 `store_unavailable`, without its cause.
-13. **Request log:** one JSON line per request with method, path, status, duration and actor. Never the `Authorization` header, a body or a query string.
+13. **Request log:** one JSON line per request with method, path, status, duration and actor, except for health checks that succeed. Never the `Authorization` header, a body or a query string.
 
 ### Process
 

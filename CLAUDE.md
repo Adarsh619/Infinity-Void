@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is next on the roadmap in `docs/02-architecture.md` and is not planned yet. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; in progress), 4b (nodes fetch config and keys) and 4c (Helm, images, secret manager). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -29,6 +29,8 @@ go test -tags=e2e ./test/e2e/                   # needs the compose stack, Envoy
 docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # reload config + keys (ratelimitd reloads the same way)
 ```
 
+- **Integration tests fail, not skip,** without `IV_TEST_DATABASE_URL`. Each test gets its own schema. The store tests take about 15s on Windows, 3s on Linux.
+- **Preview:** `.claude/launch.json` runs the Compose stack as `gateway` on port 8080. Stop any stack already running first; the port is fixed.
 - **Other local ports:** Envoy is on 127.0.0.1:10000 and `ratelimitd` metrics on 127.0.0.1:19091. Its gRPC port (8081) has no auth and is not published.
 - **Ports 6380 and 19090 locally:** host ports 6379 and 9090 belong to another project (`shopsphere-redis-1`, `shopsphere-s3-1`). Don't stop them. Compose maps metrics to host 19090.
 - **After recreating containers,** wait about 5s before the e2e tests: Envoy fails open until it resolves `ratelimitd`'s new address.
@@ -60,7 +62,7 @@ The limiter engine (`internal/limiter`):
 
 - **`gcra.go`:** the pure GCRA math (TAT in µs). `NormalizeCost` caps cost at Burst+1 to prevent int64 overflow, and every store must apply it.
 - **`local/`:** an in-memory store with 64 mutex shards. Idle keys are removed by `Sweep`; each binary runs `SweepEvery`.
-- **`valkey/`:** the same math in one atomic Lua script (`gcra.lua`) using the server `TIME`. Keys look like `iv:{policy:key}`. Always build the client with `valkey.NewClient`: it sets `ContextTimeoutEnabled`, without which the per-call timeout does not bound a hung server.
+- **`valkey/`:** the same math in one atomic Lua script (`gcra.lua`) using the server `TIME`. Keys look like `iv:{policy:key}`. Always build the client with `valkey.NewClient`: it sets `ContextTimeoutEnabled`, without which the per-call timeout does not bound a hung server, and reports failed connections. The store's own error can't say why, because the 5ms timeout ends before the dial does. Log both through `limiter.LogErrors`, at most one line per 30s.
 - **`tiered.go`:** the local stage, then the global stage. A local deny is final. On a store error, the policy's `FailOpen` decides. `Remaining: -1` means the counters are unknown, and no `X-RateLimit-*` headers are sent.
 
 Config is loaded by `internal/config`:
@@ -98,6 +100,14 @@ Phase 2a/2b additions:
 - **`holder.go`:** SIGHUP reload, all or nothing. `grpc_listen`, `metrics_listen`, `valkey_addr` and `store_timeout` need a restart.
 
 Shadow mode (`shadow: true` in `gateway.yaml`, `shadow_mode: true` in `ratelimitd.yaml`) counts denials without enforcing them. The limiter ignores `Policy.Shadow`; the callers act on it.
+
+The control plane (`internal/control`) is under construction; gateways don't use it until 4b:
+
+- **`store.go`:** all changes go through `write`: one transaction that increments `state.seq` first (which locks the row, so writes are ordered), makes the change and adds its audit row. Return `errNoChange` when there is nothing to record.
+- **Errors:** `mapErr` turns Postgres errors a caller can act on into `ErrNotFound`, `ErrExists` and `ErrInvalid`. Never return Postgres's detail text or the database URL: they can hold a key hash or a password.
+- **History is append-only:** triggers protect `audit_log` and `configs`. Change the schema only by adding a numbered file to `migrations/`; never edit one that has been merged.
+- **`api.go`:** every endpoint is a row in `NewAPI`'s `routes` table with its role, and `TestRolesOnEveryRoute` checks each row. Authentication and the role check run before a handler can read the body. Metrics and logs use the route pattern and the key's id, never the key.
+- **Config is stored as whole YAML documents,** validated with the gateway's own loaders, not as tables of routes and limits.
 
 Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
 

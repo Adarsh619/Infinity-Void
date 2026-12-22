@@ -166,7 +166,13 @@ func TestRLSInstruments(t *testing.T) {
 		t.Errorf("duration = %+v, want one 2ms sample in seconds", got["iv_rls_request_duration_seconds"])
 	}
 
+	m.ControlRequest(ctx, "GET /v1/audit", 200)
+	if n := sumFor(t, collect(t, r)["iv_control_requests_total"], attribute.String("route", "GET /v1/audit"), attribute.Int("code", 200)); n != 1 {
+		t.Errorf("control requests = %d, want 1", n)
+	}
+
 	var off *Metrics // metrics are optional
+	off.ControlRequest(ctx, "none", 404)
 	off.RLSRequest(ctx, "d", "ok")
 	off.RLSDescriptor(ctx, "d", "p", "ok")
 	off.RLSDuration(ctx, "d", time.Millisecond)

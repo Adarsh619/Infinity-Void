@@ -83,20 +83,31 @@ type filePolicy struct {
 	Shadow   bool          `yaml:"shadow"`    // observe only: count denials, never enforce
 }
 
-// Load reads path, applies defaults and validates the result.
+// Load reads and parses the file at path.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	c, err := Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Parse decodes a gateway.yaml document, applies defaults and validates it.
+func Parse(raw []byte) (*Config, error) {
 	var f fileConfig
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true) // a typo'd key is an error, not a silently ignored setting
-	if err := dec.Decode(&f); err != nil {
-		return nil, fmt.Errorf("config %s: %w", path, err)
+	if err := dec.Decode(&f); errors.Is(err, io.EOF) {
+		return nil, errors.New("file is empty")
+	} else if err != nil {
+		return nil, err
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("config %s: only one YAML document allowed", path)
+		return nil, errors.New("only one YAML document allowed")
 	}
 
 	c := &Config{
@@ -123,7 +134,7 @@ func Load(path string) (*Config, error) {
 	}
 	if f.StoreTimeout != nil {
 		if *f.StoreTimeout <= 0 {
-			return nil, fmt.Errorf("config %s: store_timeout must be > 0", path)
+			return nil, errors.New("store_timeout must be > 0")
 		}
 		c.StoreTimeout = *f.StoreTimeout
 	}
@@ -143,7 +154,7 @@ func Load(path string) (*Config, error) {
 		})
 	}
 	if err := c.validate(); err != nil {
-		return nil, fmt.Errorf("config %s: %w", path, err)
+		return nil, err
 	}
 	return c, nil
 }

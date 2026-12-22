@@ -3,6 +3,7 @@ package rls
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +211,16 @@ func TestValkeyAddrErrorOmitsCredentials(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "valkey_addr") {
 			t.Errorf("err = %v", err)
 		}
+	}
+}
+
+func TestParseMatchesLoad(t *testing.T) {
+	raw, err := os.ReadFile(example)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil || !reflect.DeepEqual(parsed, mustLoad(t, example)) {
+		t.Fatalf("Parse = %+v, %v; differs from Load", parsed, err)
 	}
 }

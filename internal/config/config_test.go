@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -322,5 +323,23 @@ func TestLoadErrorsOmitCredentials(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "routes[0] (/api): upstream") {
 			t.Errorf("upstream: err = %v", err)
 		}
+	}
+}
+
+func TestParseMatchesLoad(t *testing.T) {
+	raw, err := os.ReadFile(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(sample)
+	if err != nil || !reflect.DeepEqual(parsed, loaded) {
+		t.Fatalf("Parse = %+v, Load = %+v, %v", parsed, loaded, err)
+	}
+	if _, err := Parse(nil); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("empty document: %v", err)
 	}
 }
