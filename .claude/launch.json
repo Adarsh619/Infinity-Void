@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "gateway",
+      "runtimeExecutable": "docker",
+      "runtimeArgs": ["compose", "-f", "deploy/compose/docker-compose.yml", "up", "--build"],
+      "port": 8080,
+      "autoPort": false
+    },
+    {
+      "name": "envoy",
+      "url": "http://localhost:10000",
+      "port": 10000
+    }
+  ]
+}
