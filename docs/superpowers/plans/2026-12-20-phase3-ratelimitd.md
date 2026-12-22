@@ -233,14 +233,14 @@
   - `TestServiceLimits`: a `remote_address` limit of 2/second.
     - Calls 1 and 2 return `overall_code OK`, with `statuses[0].limit_remaining` 1 then 0 and `current_limit{name: "rls.edge.remote_address", requests_per_unit: 2, unit: SECOND}`.
     - Call 3 returns `OVER_LIMIT` with `duration_until_reset > 0`.
-  - `TestServiceShadow`: a shadow descriptor over its limit returns status `OK` with `shadow_over_limit == true`, and the overall code stays `OK`.
+  - `TestServiceShadow`: a shadow descriptor over its limit returns a bare `OK` with no `current_limit`, and the overall code stays `OK`. The metric outcome is `shadow_over_limit`.
   - `TestServiceMixed`: in a request with three descriptors (no-match, ok, over), the statuses keep that order (`OK` without `current_limit`, `OK`, `OVER_LIMIT`), and the overall code is `OVER_LIMIT`.
   - `TestServiceUnlimited`: an `unlimited: true` descriptor returns `OK` without `current_limit`, and a counting limiter records 0 calls.
   - `TestServiceUnknownDomain`: every status is `OK` and the `iv_rls_requests_total` label is `domain=unknown`.
   - `TestServiceCost`:
     - A descriptor `hits_addend` of 3 against a burst of 5 leaves `limit_remaining` 2.
     - A request-level `hits_addend` of 2 applies when the descriptor has none.
-    - A descriptor value of 0 counts as 1.
+    - A value over `MaxInt64` is clamped, not charged as 1.
   - `TestServiceRejectsOversized` (table): each case returns `codes.InvalidArgument`, and a counting limiter records 0 calls:
     - 65 descriptors
     - 17 entries
@@ -248,7 +248,7 @@
     - an empty domain
     - ␀ in a key
     - `is_negative_hits`
-    - `quota_mode: CHECK`
+    - a descriptor `hits_addend` of 0
   - `TestServiceStoreFailure`:
     - A limiter that returns `{Allowed: true, Remaining: -1}` gives `OK` with no `limit_remaining`, and the `fail_open` outcome is counted.
     - `{Allowed: false, Remaining: -1}` gives `OVER_LIMIT`.
@@ -265,7 +265,7 @@
     1. Call `Match`. `nil` gives `OK` with outcome `no_match`, policy `none`. An `Unlimited` limit gives `OK` with outcome `ok`, policy `none`, and must not reach `Allow`: its Policy is zero, so `Allow` would return an error.
     2. Otherwise compute the cost (B13) and call `lim.Allow(context.WithoutCancel(ctx), BucketKey(...), l.Policy, cost)`.
     3. Map the decision as in B14.
-    4. For a shadow deny, set `Code OK` and `ShadowOverLimit true`.
+    4. For a shadow deny, return `Code OK` without `CurrentLimit`. The released stubs have no `ShadowOverLimit` field.
   - **Unit mapping:** a `map[string]rlsv3.RateLimitResponse_RateLimit_Unit`.
   - **Domain label:** the config domain if known, else `unknown`.
   - **Request code label:** `invalid` for an `InvalidArgument` return.
@@ -405,7 +405,7 @@
 
 ## Deferred, not in this plan
 
-- `limit` overrides from Envoy (B16), `quota_mode`, negative hits: Phase 5.
+- `limit` overrides from Envoy (B16), `quota_mode`, negative hits, and `hits_addend: 0` (check without counting, which needs a non-counting check in the limiter): Phase 5.
 - `week`/`month`/`year` units and wildcard `*` values: Phase 5b.
 - A separate local-stage policy for `ratelimitd` (A7): Phase 6 hardening, together with the p99 overhead investigation from Phase 2c.
 - Phase 2c deferred minors stay in their ledger for Phase 6.
