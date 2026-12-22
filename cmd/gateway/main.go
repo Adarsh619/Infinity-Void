@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/Adarsh619/infinity-void/internal/app"
 	"github.com/Adarsh619/infinity-void/internal/config"
+	"github.com/Adarsh619/infinity-void/internal/health"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
 	"github.com/Adarsh619/infinity-void/internal/keystore"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
@@ -38,11 +41,13 @@ const defaultConfig = "/etc/infinity-void/gateway.yaml"
 type options struct {
 	config  string // "" = defaultConfig, unless control.URL is set
 	control node.Options
+	health  string // address of the health listener; "" = off
 }
 
 func main() {
 	cfgPath := flag.String("config", "", "path to gateway.yaml (default "+defaultConfig+")")
 	control := node.AddFlags(flag.CommandLine)
+	healthListen := flag.String("health-listen", "", "address for /healthz and /readyz, open before the first config arrives (empty = off)")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -53,7 +58,7 @@ func main() {
 	if flag.NArg() > 0 { // flag stops at the first one and would ignore the flags after it
 		err = errors.New("unexpected argument; write boolean flags as -flag or -flag=false")
 	} else {
-		err = run(ctx, stop, options{config: *cfgPath, control: *control}, log)
+		err = run(ctx, stop, options{config: *cfgPath, control: *control, health: *healthListen}, log)
 	}
 	if err != nil {
 		log.Error("gateway stopped", "err", err)
@@ -72,6 +77,13 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
+
+	// Open before anything slow, and closed last.
+	hc, err := health.Start(o.health)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = hc.Close() }()
 
 	hasher, err := keyhash.FromEnv() // always required: client IPs are hashed too
 	if err != nil {
@@ -180,10 +192,22 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 		servers = append(servers, newServer(cfg.MetricsListen, mux))
 	}
-	errc := make(chan error, len(servers))
-	for _, s := range servers {
-		go func() { errc <- s.ListenAndServe() }()
+	var listeners []net.Listener // all bound before the first serves, so that "ready" is true
+	for i, s := range servers {
+		ln, err := net.Listen("tcp", s.Addr)
+		if err != nil {
+			for _, l := range listeners {
+				_ = l.Close()
+			}
+			return fmt.Errorf("%s: %w", []string{"listen", "metrics_listen"}[i], err)
+		}
+		listeners = append(listeners, ln)
 	}
+	errc := make(chan error, len(servers))
+	for i, s := range servers {
+		go func() { errc <- s.Serve(listeners[i]) }()
+	}
+	hc.Ready()
 	log.Info("gateway listening", "addr", cfg.Listen, "metrics", cfg.MetricsListen, "routes", len(cfg.Routes), "valkey", cfg.ValkeyAddr)
 
 	if syncer != nil {
@@ -209,6 +233,7 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 	stop()
+	hc.NotReady("shutting down")
 	log.Info("shutting down", "drain", drainTimeout.String())
 	return errors.Join(serveErr, shutdown(servers, drainTimeout, log))
 }

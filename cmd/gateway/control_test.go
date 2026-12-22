@@ -8,8 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,7 +177,7 @@ func TestRunListenerFails(t *testing.T) {
 	cp.Publish(1, "listen: '"+busy.Addr().String()+"'\nvalkey_addr: '127.0.0.1:1'\nroutes: [{path_prefix: /, upstream: 'http://up:80', key: ip, policy: {name: p, rate: 1, period: 1s, burst: 1}}]\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := run(ctx, func() {}, controlOptions(t, cp, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil {
+	if err := run(ctx, func() {}, controlOptions(t, cp, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "listen: ") {
 		t.Errorf("run = %v, want the listener's error, and no hang", err)
 	}
 }
@@ -195,5 +198,72 @@ func TestRunModes(t *testing.T) {
 			t.Errorf("%s: run = %v, want an error about %s", name, err, tc.want)
 		}
 		cancel()
+	}
+}
+
+// Kubernetes must neither restart a pod that waits for its first config nor
+// send traffic to one that waits or shuts down.
+func TestHealthListener(t *testing.T) {
+	arrived, release := make(chan struct{}), make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/a/slow" {
+			close(arrived)
+			<-release
+		}
+	}))
+	defer up.Close()
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish() // or up.Close waits forever after a failure
+	cp := nodetest.New(t, "gateway")
+	addr, health := testport.Addr(t), testport.Addr(t)
+	o := controlOptions(t, cp, "")
+	o.health = health
+	stop := startRun(t, o, io.Discard)
+	ready := func() int { return get("http://"+health+"/readyz", "") }
+	alive := func() int { return get("http://"+health+"/healthz", "") }
+
+	waitFor(t, "first poll", func() bool { n, _ := cp.Polls(); return n > 0 })
+	if h, r := alive(), ready(); h != 200 || r != 503 {
+		t.Errorf("waiting for a config: /healthz %d, /readyz %d; want 200 and 503", h, r)
+	}
+	cp.Publish(1, "listen: '"+addr+"'\nvalkey_addr: '"+miniredis.RunT(t).Addr()+"'\nstore_timeout: 1s\nroutes: [{path_prefix: /a, upstream: '"+up.URL+"', key: ip, policy: {name: p, rate: 100, period: 1s, burst: 100}}]\n")
+	waitFor(t, "ready", func() bool { return ready() == 200 })
+	if c := get("http://"+addr+"/a", ""); c != 200 {
+		t.Errorf("ready, but a request gets %d", c)
+	}
+
+	slow := make(chan int, 1)
+	go func() { slow <- get("http://"+addr+"/a/slow", "") }()
+	<-arrived
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	waitFor(t, "not ready", func() bool { return ready() == 503 })
+	if c := alive(); c != 200 {
+		t.Errorf("draining: /healthz %d, want 200", c)
+	}
+	finish()
+	if c := <-slow; c != 200 {
+		t.Errorf("the request in flight got %d", c)
+	}
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestHealthListenerFileMode(t *testing.T) {
+	addr, health := testport.Addr(t), testport.Addr(t)
+	cfg := filepath.Join(t.TempDir(), "gateway.yaml")
+	yaml := "listen: '" + addr + "'\nvalkey_addr: '127.0.0.1:1'\nroutes: [{path_prefix: /a, upstream: 'http://up:80', key: ip, policy: {name: p, rate: 1, period: 1s, burst: 1}}]\n"
+	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(keyhash.EnvVar, keyhash.DevPepper)
+	stop := startRun(t, options{config: cfg, health: health}, io.Discard)
+	waitFor(t, "ready", func() bool { return get("http://"+health+"/readyz", "") == 200 })
+	if c := get("http://"+addr+"/none", ""); c != 404 {
+		t.Errorf("ready, but a request gets %d", c)
+	}
+	if err := stop(); err != nil {
+		t.Error(err)
 	}
 }

@@ -1,6 +1,6 @@
 # Phase 4 design: control plane
 
-> Status: **4a and 4b done, 4c to be specified** (23 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
+> Status: **4a and 4b done, 4c approved** (23 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
 > Roadmap row: "Control plane: Postgres, admin API, policy versions, push to gateways, Helm chart".
 
 ## Why
@@ -15,9 +15,9 @@ Phase 4 is too large for one plan. Each part produces working, mergeable softwar
 |---|---|---|
 | **4a** ([plan](../plans/2026-12-22-phase4a-control-plane-store-and-api.md)) | Postgres store, admin API, config versions, API keys, audit log, `ivcontrol` binary | Manage and audit config and keys with `curl`; gateways still read files |
 | **4b** ([plan](../plans/2026-12-22-phase4b-nodes-follow-control-plane.md)) | Gateways and `ratelimitd` fetch the active config and keys from `ivcontrol`, and report what they run | One change reaches every node within seconds |
-| **4c** | Helm chart, published images, readiness, network policy, secrets from a secret manager | The whole system runs on Kubernetes |
+| **4c** ([plan](../plans/2026-12-23-phase4c-kubernetes.md)) | Helm chart, published images, readiness, network policy, secrets from a secret manager | The whole system runs on Kubernetes |
 
-This document specifies 4a and 4b in full. For 4c it fixes the main decisions; its detailed section comes before its plan, as in Phase 2.
+This document specifies all three parts in full.
 
 ## Out of scope (Phase 4)
 
@@ -193,12 +193,84 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
 36. **In file mode, a relative `api_keys_file`** is now looked up next to `gateway.yaml`, not in the working directory. The same document then works in both modes.
 37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`, which is 0 if the control plane has never answered. Alert when that time is more than 5 minutes ago. Applying a snapshot, or refusing one while running, also counts in `iv_config_reloads_total`.
 
-## 4c decisions (detailed section to follow)
+## 4c: Kubernetes
 
-- One Helm chart with `gateway`, `ratelimitd` (optional) and `ivcontrol`. Valkey and Postgres are external by default, with small in-cluster ones for trying it out.
-- Secrets come only from existing Kubernetes Secrets. The docs show filling them from a secret manager with the External Secrets Operator.
-- Readiness probes, a PodDisruptionBudget, autoscaling for the gateway, and a NetworkPolicy so that only our pods reach Valkey, Postgres and the `ratelimitd` gRPC port.
-- Images are published to GHCR, signed and with an SBOM, as [05 · Pipelines](../../05-pipelines.md) describes. CI installs the chart on `kind`.
+One Helm chart runs the whole system: `gateway`, `ratelimitd` (optional) and `ivcontrol`. Its image is published by a release workflow that anyone can verify.
+
+### Assumptions (rule on these at review)
+
+13. **In the chart, nodes always follow the control plane.** Running from files stays possible with Compose and on plain machines. A chart that supports both would double its settings and tests. The cost: Kubernetes needs a Postgres, and the first config must be uploaded once after the installation.
+14. **GitHub's artifact attestations sign the image and the chart; there is no separate `cosign` step.** This changes [05 · Pipelines](../../05-pipelines.md).
+    - They use the same Sigstore signing without a long-lived key, record how the image was built, and are checked with `gh attestation verify`.
+    - It is one less third-party action with permission to publish. In March 2026 attackers took over the tags of `trivy-action`, a scanner that thousands of pipelines ran with such permissions.
+15. **For the same reason, the image scan runs in its own job,** without secrets or write permission, from a Trivy image pinned by digest, not through `trivy-action`.
+16. **New gateway pods can't start while `ivcontrol` or Postgres is down,** because a new pod has no cached config. Running pods, and containers that restart inside their pod, are unaffected. A persistent volume for every gateway pod would remove this limit, but makes autoscaling slow and fragile.
+17. **The first release is `v0.1.0`.** You push the tag yourself: publishing is public and hard to undo.
+
+### Programs
+
+38. **`-health-listen`**, a new flag of `gateway` and `ratelimitd`, default empty (off). It opens at once, before a config arrives, and serves:
+    - `/healthz`: 200 while the process runs.
+    - `/readyz`: 200 while it serves traffic; 503 with a short reason while it waits for its first config or shuts down. The state of Valkey doesn't matter here: each policy's `fail_open` covers that, and taking every pod out of service at once would not help.
+39. **`ivcontrol` picks up a renewed TLS certificate without a restart.** It looks at the files at most once a minute. If the new pair doesn't load, it logs an error and keeps the old one. Certificates in Kubernetes usually renew themselves every few weeks.
+40. **Valkey with a password and TLS.** Managed Valkey services usually require both, and today neither is possible. Both data-plane programs read:
+
+    | Variable | Meaning |
+    |---|---|
+    | `IV_VALKEY_USERNAME`, `IV_VALKEY_PASSWORD` | Sent when connecting; never logged. A username without a password is an error |
+    | `IV_VALKEY_TLS` | `true` = TLS 1.2 or later with a verified certificate; `false` or unset = plain. Anything else is an error |
+
+    They are environment variables and not part of the config document, because that is stored in Postgres and readable by every viewer. Connecting may take longer than `store_timeout`; a slow TLS handshake must not keep the connection from ever being made.
+
+### Release
+
+41. **`.github/workflows/release.yml` runs on a `v*` tag** whose commit is on `main` and whose version equals the chart's `version` and `appVersion`. Otherwise it fails before publishing anything.
+42. **It publishes:**
+    - the image `ghcr.io/adarsh619/infinity-void:<version>`, for `linux/amd64` and `linux/arm64`, with all three programs and an SBOM;
+    - the chart `oci://ghcr.io/adarsh619/charts/infinity-void`, with the image's digest as its default;
+    - attestations for both, and a GitHub Release with the commands to verify and install them.
+43. **There is no `latest` tag,** and the workflow never overwrites a version that exists.
+44. **Permissions** are granted per job. Only the publishing job may write, and it runs in the GitHub environment `release`, where you can require your own approval.
+45. **CI builds the image on every pull request** and fails if Trivy finds a HIGH or CRITICAL vulnerability that has a fix.
+
+### Chart
+
+46. **`deploy/helm/infinity-void`** needs Kubernetes 1.30 or later. A `values.schema.json` rejects unknown and misspelled settings.
+47. **Secrets are never values.** The chart takes the names of existing Secrets and refuses to render without them:
+
+    | Setting | Keys in the Secret | Used by |
+    |---|---|---|
+    | `secrets.pepper` | `IV_KEY_PEPPER` | all three |
+    | `secrets.nodeKey` | `IV_NODE_KEY` | `gateway`, `ratelimitd` |
+    | `secrets.database` | `IV_DATABASE_URL` | `ivcontrol` |
+    | `secrets.adminKeys` | `admin-keys.yaml` | `ivcontrol` |
+    | `secrets.valkey` (optional) | `IV_VALKEY_USERNAME`, `IV_VALKEY_PASSWORD` | `gateway`, `ratelimitd` |
+
+    Each program gets only the Secrets in its row. The guide shows how to fill them from a secret manager with the External Secrets Operator.
+48. **Traffic to `ivcontrol`** carries admin and node keys. You must either name a TLS Secret (`ivcontrol.tls.secretName`) or set `ivcontrol.allowPlaintext: true`; otherwise the chart doesn't render. With `ivcontrol.tls.ca: true`, the nodes also trust the `ca.crt` in that Secret, in addition to the public authorities. It is a separate setting because a chart can't look into a Secret.
+49. **Every pod** runs as a non-root user with a read-only root filesystem, no capabilities, the `RuntimeDefault` seccomp profile and no service account token. `-state-dir` is an `emptyDir`.
+50. **Availability:**
+    - `gateway`: 2 replicas, or autoscaling from 2 to 10 at 70% CPU.
+    - `ratelimitd`: 2 replicas; off by default. `ivcontrol`: 2 replicas.
+    - Each has a PodDisruptionBudget that lets one pod go at a time, and prefers different machines.
+51. **Rolling updates lose no request.** A pod that ends first waits 5 seconds (`preStop` sleep) until load balancers have noticed, then drains for up to 10. `terminationGracePeriodSeconds` is 30.
+52. **NetworkPolicies** (on by default) limit who may connect:
+
+    | To | From |
+    |---|---|
+    | `ivcontrol` API | our nodes, plus `ivcontrol.allowedFrom` |
+    | `ratelimitd` gRPC, which has no authentication | only `ratelimitd.allowedFrom` |
+    | metrics ports | only `metrics.allowedFrom` |
+    | the trial Valkey and Postgres | the programs that use them |
+    | `gateway` HTTP | anyone |
+
+    They need a network plugin that enforces them. Outgoing traffic isn't limited, because upstreams can be anywhere. An external Valkey or Postgres must be protected where it runs.
+53. **`trial.enabled: true`** adds one Valkey and one Postgres without persistent storage, to try the chart out. The Postgres password is the key `POSTGRES_PASSWORD` in the `secrets.database` Secret, which then needs no `IV_DATABASE_URL`. The notes after installation say that all data is lost when they restart. Off by default.
+54. **Listener ports** come from the config document, not from the chart. The chart's `gateway.port`, `gateway.metricsPort` and their `ratelimitd` counterparts must match it. The guide has two documents that do.
+
+### Checks
+
+55. **CI installs the chart on a real cluster** (`kind`, which enforces NetworkPolicies) for every pull request: upload and activate configs, send traffic, revoke a key, reach `ivcontrol` over TLS with a private authority, roll the gateway without a failed request, and confirm that a foreign pod can't reach Valkey.
 
 ## Threats added by the control plane
 
@@ -214,3 +286,7 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
 | Someone poses as the control plane (4b) | TLS, required beyond loopback unless switched off explicitly; no redirects (B27) |
 | The control plane is down for long (4b) | Nodes keep running, also after a restart if they have a cache (B28, B32). Revoked keys keep working until the node reconnects, so alert on the last success (B37) |
 | Someone changes the cache file (4b) | It has the same trust as `gateway.yaml` and `keys.yaml`: whoever can write it controls the node. Mode 0600 (B32) |
+| A published image is not what the source says (4c) | Built only by the release workflow, from a tag on `main`; attestations show commit and workflow (B41, B42) |
+| A CI action is taken over (4c) | Actions pinned by commit; only the publishing job can write (B44); the scanner has no secrets (A15) |
+| Secrets end up in Helm values or in Git (4c) | The chart accepts only the names of existing Secrets (B47) |
+| A pod in the cluster spends rate-limit quota or reads the store (4c) | NetworkPolicies (B52), and a password and TLS for Valkey (B40) |

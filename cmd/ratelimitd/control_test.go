@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -171,7 +172,7 @@ func TestRunListenerFails(t *testing.T) {
 		"domains: [{domain: d, descriptors: [{key: k, rate_limit: {unit: hour, requests_per_unit: 1}}]}]\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := run(ctx, func() {}, controlOptions(t, cp, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil {
+	if err := run(ctx, func() {}, controlOptions(t, cp, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "metrics_listen") {
 		t.Errorf("run = %v, want the listener's error, and no hang", err)
 	}
 }
@@ -193,4 +194,76 @@ func TestRunModes(t *testing.T) {
 		}
 		cancel()
 	}
+}
+
+// Kubernetes must neither restart a pod that waits for its first config nor
+// send traffic to one that waits or shuts down.
+func TestHealthListener(t *testing.T) {
+	hung, err := net.Listen("tcp", "127.0.0.1:0") // a store that never answers keeps a call in flight
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hung.Close() }()
+	reached := make(chan struct{}, 100)
+	go func() {
+		for {
+			c, err := hung.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			reached <- struct{}{}
+		}
+	}()
+	cp := nodetest.New(t, "ratelimitd")
+	addr, health := testport.Addr(t), testport.Addr(t)
+	o := controlOptions(t, cp, "")
+	o.health = health
+	stop := startRun(t, o, io.Discard)
+	status := func(path string) int {
+		resp, err := http.Get("http://" + health + path)
+		if err != nil {
+			return 0
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	waitFor(t, "first poll", func() bool { n, _ := cp.Polls(); return n > 0 })
+	if h, r := status("/healthz"), status("/readyz"); h != 200 || r != 503 {
+		t.Errorf("waiting for a config: /healthz %d, /readyz %d; want 200 and 503", h, r)
+	}
+	cp.Publish(1, "grpc_listen: '"+addr+"'\nvalkey_addr: '"+hung.Addr().String()+"'\nstore_timeout: 5s\n"+
+		"domains: [{domain: d, descriptors: [{key: k, rate_limit: {unit: hour, requests_per_unit: 9}}]}]\n")
+	waitFor(t, "ready", func() bool { return status("/readyz") == 200 })
+
+	// The client below would wait for the port, so look at it directly.
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("ready, but: %v", err)
+	}
+	_ = c.Close()
+
+	conn := dial(t, addr)
+	passed := make(chan int, 1)
+	go func() {
+		n := 0
+		defer func() { passed <- n }() // also when allowed fails
+		n = allowed(t, conn, "a", 1)
+	}()
+	select {
+	case <-reached: // the call is in flight
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call never reached the store")
+	}
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); stop() }()
+	waitFor(t, "not ready", func() bool { return status("/readyz") == 503 })
+	if c := status("/healthz"); c != 200 {
+		t.Errorf("draining: /healthz %d, want 200", c)
+	}
+	if n := <-passed; n != 1 {
+		t.Error("the call in flight didn't get its answer")
+	}
+	<-stopped
 }
