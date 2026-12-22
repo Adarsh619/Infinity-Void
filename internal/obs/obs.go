@@ -16,6 +16,7 @@ import (
 const (
 	OutcomeAllowed        = "allowed"
 	OutcomeRateLimited    = "rate_limited"
+	OutcomeShadowLimited  = "shadow_limited" // a shadow policy would have denied; served anyway
 	OutcomePreauthLimited = "preauth_limited"
 	OutcomeUnauthorized   = "unauthorized"
 	OutcomeBadRequest     = "bad_request"
@@ -30,6 +31,7 @@ type Metrics struct {
 	storeErrors metric.Int64Counter
 	failOpen    metric.Int64Counter
 	reloads     metric.Int64Counter
+	shadow      metric.Int64Counter
 }
 
 // NewMetrics creates the instruments on mp.
@@ -57,6 +59,10 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 	}
 	if m.reloads, err = meter.Int64Counter("iv_config_reloads_total",
 		metric.WithDescription("Config reload attempts by result.")); err != nil {
+		return nil, err
+	}
+	if m.shadow, err = meter.Int64Counter("iv_shadow_denials_total",
+		metric.WithDescription("Denials a shadow (observe-only) policy would have enforced, by policy.")); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -92,6 +98,15 @@ func (m *Metrics) FailOpen(ctx context.Context, route string) {
 		return
 	}
 	m.failOpen.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route)))
+}
+
+// ShadowDenial counts a denial a shadow policy would have enforced. It is
+// recorded when the policy decides, whatever the request's final outcome.
+func (m *Metrics) ShadowDenial(ctx context.Context, policy string) {
+	if m == nil {
+		return
+	}
+	m.shadow.Add(ctx, 1, metric.WithAttributes(attribute.String("policy", policy)))
 }
 
 // Reload counts a config reload attempt.

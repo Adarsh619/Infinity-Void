@@ -211,6 +211,7 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 		return obs.OutcomeBadRequest
 	}
 	ipKey := h.opts.Hasher.Sum(ClientIP(r, h.trusted))
+	shadowed := false // a shadow policy would have denied: serve anyway, outcome shadow_limited
 	// Pre-auth runs before routing so key guessing on any path is counted.
 	if h.preauthPolicy != nil {
 		d, err := h.opts.Preauth.Allow(context.WithoutCancel(r.Context()), ipKey, *h.preauthPolicy, 1)
@@ -218,7 +219,12 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 			writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
 			return obs.OutcomeLimiterError
 		}
-		if !d.Allowed {
+		switch {
+		case d.Allowed:
+		case h.preauthPolicy.Shadow:
+			shadowed = true
+			h.opts.Metrics.ShadowDenial(r.Context(), h.preauthPolicy.Name)
+		default:
 			headers.WriteTooMany(w, h.hdrMode, *h.preauthPolicy, d)
 			return obs.OutcomePreauthLimited
 		}
@@ -271,20 +277,30 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request, info *reqInfo) s
 		writeError(w, http.StatusServiceUnavailable, "limiter_unavailable")
 		return obs.OutcomeLimiterError
 	}
-	if !d.Allowed {
+	routeShadow := !d.Allowed && rt.cfg.Policy.Shadow
+	if routeShadow {
+		shadowed = true
+		h.opts.Metrics.ShadowDenial(r.Context(), rt.cfg.Policy.Name)
+	} else if !d.Allowed {
 		headers.WriteTooMany(w, h.hdrMode, rt.cfg.Policy, d)
 		if d.Remaining < 0 { // Tiered's marker: store down and the policy fails closed
 			return obs.OutcomeLimiterError
 		}
 		return obs.OutcomeRateLimited
 	}
-	if d.Remaining < 0 { // Tiered admitted without counters: the store failed open
+	if d.Allowed && d.Remaining < 0 { // Tiered admitted without counters: the store failed open
 		h.opts.Metrics.FailOpen(r.Context(), info.route)
 	}
-	headers.Write(w.Header(), h.hdrMode, rt.cfg.Policy, d)
-	info.outcome = obs.OutcomeAllowed
+	outcome := obs.OutcomeAllowed
+	if shadowed {
+		outcome = obs.OutcomeShadowLimited
+	}
+	if !routeShadow { // hide only a shadow policy's headers; an enforced route limit keeps its own
+		headers.Write(w.Header(), h.hdrMode, rt.cfg.Policy, d)
+	}
+	info.outcome = outcome
 	rt.proxy.ServeHTTP(w, r)
-	return obs.OutcomeAllowed
+	return outcome
 }
 
 // observe records the request's metric and access log line. The log never

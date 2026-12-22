@@ -20,6 +20,9 @@ type Policy struct {
 	Period   time.Duration
 	Burst    int64
 	FailOpen bool // admit requests when the store is unavailable
+	// Shadow: callers count denials but never enforce them (observe-only).
+	// The limiter itself ignores it.
+	Shadow bool
 }
 
 // nameRe restricts policy names: they become bucket-key namespaces

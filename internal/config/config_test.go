@@ -286,3 +286,24 @@ func TestLoadBenchConfig(t *testing.T) {
 		t.Fatalf("bench config = %+v", c)
 	}
 }
+
+func TestLoadShadow(t *testing.T) {
+	c, err := Load(write(t, "valkey_addr: v:6379\npreauth: {name: pre, rate: 1, period: 1s, burst: 1, shadow: true}\nroutes:\n"+validRoute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Preauth.Shadow || c.Routes[0].Policy.Shadow {
+		t.Fatalf("preauth shadow=%v route shadow=%v, want true/false (default)", c.Preauth.Shadow, c.Routes[0].Policy.Shadow)
+	}
+	c, err = Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "burst: 1}", "burst: 1, shadow: true}", 1)))
+	if err != nil || !c.Routes[0].Policy.Shadow {
+		t.Fatalf("route shadow: %v, err %v", c, err)
+	}
+}
+
+func TestRejectsReservedPrefix(t *testing.T) {
+	_, err := Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "name: p,", "name: rls.x,", 1)))
+	if err == nil || !strings.Contains(err.Error(), "rls.") {
+		t.Fatalf("err = %v, want reserved rls. prefix rejected", err)
+	}
+}
