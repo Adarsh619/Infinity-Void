@@ -134,7 +134,7 @@ func TestRunFailsFast(t *testing.T) {
 
 // start runs the process with extra config lines and waits until it serves.
 // stop is what SIGTERM does; done gets run's result.
-func start(t *testing.T, valkeyAddr, extra string) (conn *grpc.ClientConn, metricsURL, cfg string, stop func(), done <-chan error) {
+func start(t *testing.T, valkeyAddr, extra string, logs io.Writer) (conn *grpc.ClientConn, metricsURL, cfg string, stop func(), done <-chan error) {
 	t.Helper()
 	grpcAddr, metricsAddr := freeAddr(t), freeAddr(t)
 	cfg = filepath.Join(t.TempDir(), "ratelimitd.yaml")
@@ -147,7 +147,7 @@ func start(t *testing.T, valkeyAddr, extra string) (conn *grpc.ClientConn, metri
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := make(chan error, 1)
-	go func() { c <- run(ctx, func() {}, cfg, slog.New(slog.DiscardHandler)) }()
+	go func() { c <- run(ctx, func() {}, cfg, slog.New(slog.NewJSONHandler(logs, nil))) }()
 	conn = dial(t, grpcAddr)
 	rpc, cancelRPC := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelRPC()
@@ -186,7 +186,7 @@ func scrape(t *testing.T, url string) string {
 // GracefulStop and Stop both wait for unfinished handshakes, 120s by default:
 // one silent connection must not hold shutdown past Compose's 15s kill.
 func TestRunStopsDespiteSilentConnection(t *testing.T) {
-	conn, _, _, stop, done := start(t, miniredis.RunT(t).Addr(), "")
+	conn, _, _, stop, done := start(t, miniredis.RunT(t).Addr(), "", io.Discard)
 	silent, err := net.Dial("tcp", conn.Target())
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +216,8 @@ func TestRunHungStoreAndDrain(t *testing.T) {
 			dialed <- struct{}{}
 		}
 	}()
-	conn, metricsURL, _, stop, done := start(t, hung.Addr().String(), "store_timeout: 700ms\n")
+	var logs bytes.Buffer // read only after run returns
+	conn, metricsURL, _, stop, done := start(t, hung.Addr().String(), "store_timeout: 700ms\n", &logs)
 	call := func() (time.Duration, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -251,6 +252,10 @@ func TestRunHungStoreAndDrain(t *testing.T) {
 		t.Errorf("in-flight call: %v, want it to finish during the drain", err)
 	}
 	waitStopped(t, done, 8*time.Second)
+	// Two calls failed, but only the first is worth a line within 30s.
+	if n := strings.Count(logs.String(), `"msg":"valkey check failed`); n != 1 || !strings.Contains(logs.String(), hung.Addr().String()) {
+		t.Errorf("%d store warnings, want 1 naming the address:\n%s", n, logs.String())
+	}
 }
 
 // blocker holds every call until released.

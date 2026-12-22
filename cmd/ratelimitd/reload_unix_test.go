@@ -3,6 +3,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"strings"
 	"syscall"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestRunReloadsOnSIGHUP(t *testing.T) {
-	_, metricsURL, _, stop, done := start(t, miniredis.RunT(t).Addr(), "")
+	_, metricsURL, _, stop, done := start(t, miniredis.RunT(t).Addr(), "", io.Discard)
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}

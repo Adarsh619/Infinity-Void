@@ -16,7 +16,7 @@ func TestValkeyRealBurst(t *testing.T) {
 	if addr == "" {
 		t.Skip("VALKEY_ADDR not set")
 	}
-	c := NewClient(addr)
+	c := NewClient(addr, nil)
 	t.Cleanup(func() { _ = c.Close() })
 	if err := c.Ping(context.Background()).Err(); err != nil {
 		t.Fatalf("ping %s: %v", addr, err)

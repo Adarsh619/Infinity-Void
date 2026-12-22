@@ -112,6 +112,7 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
 18. **Both data-plane binaries log why Valkey can't be reached.** Today only `iv_store_errors_total` shows it, so a wrong `valkey_addr` with fail-open silently removes every limit.
     - The first error is logged at once as a WARN with its cause.
     - Further errors are counted and logged at most once every 30 seconds, with the number since the last line.
+    - Failed connections get their own line, throttled the same way, with the real reason (such as `connection refused`). The limiter's own error can't show it: the 5 ms store timeout ends before the connection attempt does.
 
 ## 4b decisions (detailed section to follow)
 
