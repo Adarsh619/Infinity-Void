@@ -77,16 +77,21 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 		return err
 	}
 
-	client := valkey.NewClient(cfg.ValkeyAddr) // ContextTimeoutEnabled: store timeout really bounds calls
-	defer func() { _ = client.Close() }()      // runs after shutdown: in-flight requests still reach Valkey
+	valkeyLog := log.With("valkey", cfg.ValkeyAddr)
+	client := valkey.NewClient(cfg.ValkeyAddr, limiter.LogErrors(valkeyLog, "cannot connect to valkey", 30*time.Second))
+	defer func() { _ = client.Close() }() // runs after shutdown: in-flight requests still reach Valkey
 
 	// shortcut: the local stage reuses the route policy, so it only denies once a key
 	// has spent its whole burst on this node; add a separate local policy in Phase 2.
 	loc, pre := local.New(nil), local.New(nil)
+	logStoreError := limiter.LogErrors(valkeyLog, "valkey check failed: each policy's fail_open decides", 30*time.Second)
 	lim := &limiter.Tiered{
-		Local:        loc,
-		Global:       valkey.New(client, cfg.StoreTimeout),
-		OnStoreError: func(error) { metrics.StoreError(context.Background()) },
+		Local:  loc,
+		Global: valkey.New(client, cfg.StoreTimeout),
+		OnStoreError: func(err error) {
+			metrics.StoreError(context.Background())
+			logStoreError(err)
+		},
 	}
 
 	deps := app.Deps{Limiter: lim, Preauth: pre, Hasher: hasher, Metrics: metrics, Log: log}

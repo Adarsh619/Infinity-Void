@@ -5,10 +5,13 @@ package valkey
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
 
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 )
@@ -27,9 +30,25 @@ type Store struct {
 // ContextTimeoutEnabled makes socket reads/writes honour the per-call context
 // deadline; without it a server that accepts but never answers blocks each
 // call until ReadTimeout (seconds), not the Store timeout.
-func NewClient(addr string) *redis.Client {
-	return redis.NewClient(&redis.Options{Addr: addr, ContextTimeoutEnabled: true})
+//
+// onDialError, if set, gets every failed connection attempt. The Store's own
+// error can't say why: its few milliseconds end before the dial does.
+func NewClient(addr string, onDialError func(error)) *redis.Client {
+	opt := &redis.Options{Addr: addr, ContextTimeoutEnabled: true, DialTimeout: 5 * time.Second}
+	dial := redis.NewDialer(opt)
+	opt.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if err != nil && onDialError != nil && !errors.Is(ctx.Err(), context.Canceled) { // cancelled = shutting down
+			onDialError(err)
+		}
+		return c, err
+	}
+	return redis.NewClient(opt)
 }
+
+// go-redis prints plain text to stderr for every failed dial. onDialError and
+// the errors it returns cover that, so keep its output out of the JSON log.
+func init() { logging.Disable() }
 
 // New returns a Store. Every Allow call is bounded by timeout, provided the
 // client has ContextTimeoutEnabled set (use NewClient).
