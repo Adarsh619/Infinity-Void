@@ -205,6 +205,47 @@ func TestRunDrains(t *testing.T) {
 	}
 }
 
+// Waiting polls must not use up the drain.
+func TestRunStopsWithWaitingPolls(t *testing.T) {
+	o := newOptions(t)
+	t.Setenv("IV_DATABASE_URL", newURL(t))
+	stop := start(t, o, io.Discard)
+	codes := make(chan int, 20)
+	for i := range cap(codes) {
+		go func() {
+			req, _ := http.NewRequest("POST", "http://"+o.listen+"/v1/nodes/poll", strings.NewReader(fmt.Sprintf(`{"kind":"gateway","node":"n%d"}`, i)))
+			req.Header.Set("Authorization", "Bearer "+adminKey)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				codes <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) { // until all have reported, so all wait
+		if _, body := do(t, http.DefaultClient, "GET", "http://"+o.listen+"/v1/nodes", adminKey, ""); strings.Count(body, `"name"`) == cap(codes) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the polls never arrived")
+		}
+	}
+	begin := time.Now()
+	if err := stop(); err != nil {
+		t.Errorf("run = %v, want nil", err)
+	}
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Errorf("stopping took %v", took)
+	}
+	for range cap(codes) {
+		if c := <-codes; c != 204 {
+			t.Errorf("a waiting poll got %d, want 204", c)
+		}
+	}
+}
+
 func TestRunFailsFast(t *testing.T) {
 	busy, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

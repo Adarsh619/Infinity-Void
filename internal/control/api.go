@@ -2,6 +2,7 @@ package control
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -13,21 +14,24 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Adarsh619/infinity-void/internal/config"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
 	"github.com/Adarsh619/infinity-void/internal/keystore"
+	"github.com/Adarsh619/infinity-void/internal/node"
 	"github.com/Adarsh619/infinity-void/internal/obs"
 	"github.com/Adarsh619/infinity-void/internal/rls"
 )
 
 // Roles. An admin key's tenant is its role.
 const (
-	public = "" // no key needed: health checks only
-	viewer = "viewer"
-	admin  = "admin" // everything a viewer can do, and changes
+	public   = "" // no key needed: health checks only
+	viewer   = "viewer"
+	nodeRole = "node"  // polling only
+	admin    = "admin" // everything
 )
 
 const (
@@ -35,11 +39,14 @@ const (
 	// quadratic time: about 1s at this size, minutes at 1 MiB.
 	maxDocument = 128 << 10
 	maxJSON     = 4 << 10
-	maxComment  = 200 // characters
-	maxKeyLen   = 256
-	maxLimit    = 200
-	maxDetail   = 1000 // bytes; YAML reports every bad line
-	clientGone  = 499  // nginx's code for a client that hung up; nobody receives it
+	maxPoll     = 16 << 10 // a node's error of maxDetail bytes, escaped
+	maxComment  = 200      // characters
+	// A node lists the settings that need a restart; there are only a few.
+	maxSettings, maxSettingLen = 20, 64
+	maxKeyLen                  = 256
+	maxLimit                   = 200
+	maxDetail                  = 1000 // bytes; YAML reports every bad line
+	clientGone                 = 499  // nginx's code for a client that hung up; nobody receives it
 )
 
 // kinds maps each config kind to the check its documents must pass: the same
@@ -73,12 +80,22 @@ type API struct {
 	log    *slog.Logger
 	routes []route
 	mux    *http.ServeMux
+
+	pollWait, pollEvery time.Duration                                                        // how long a poll waits, and how often it looks
+	snapshot            func(ctx context.Context, kind string) (node.Snapshot, int64, error) // store.Snapshot; tests replace it
+	latest              map[string]*latest                                                   // by kind
+	stopping            chan struct{}
+	stopOnce            sync.Once
 }
 
 // NewAPI serves s. admins returns the current admin keys, read once per
 // request; m may be nil.
 func NewAPI(s *Store, admins func() *keystore.Store, h *keyhash.Hasher, m *obs.Metrics, log *slog.Logger) *API {
-	a := &API{store: s, admins: admins, h: h, m: m, log: log, mux: http.NewServeMux()}
+	a := &API{store: s, admins: admins, h: h, m: m, log: log, mux: http.NewServeMux(),
+		pollWait: 25 * time.Second, pollEvery: time.Second, snapshot: s.Snapshot, stopping: make(chan struct{}), latest: map[string]*latest{}}
+	for kind := range kinds {
+		a.latest[kind] = &latest{lock: make(chan struct{}, 1)}
+	}
 	a.routes = []route{
 		{"GET /healthz", public, func(w http.ResponseWriter, _ *http.Request, _ string) { _, _ = w.Write([]byte("ok")) }},
 		{"GET /readyz", public, a.ready},
@@ -90,6 +107,8 @@ func NewAPI(s *Store, admins func() *keystore.Store, h *keyhash.Hasher, m *obs.M
 		{"GET /v1/keys", viewer, a.listKeys},
 		{"POST /v1/keys/{id}/revoke", admin, a.revokeKey},
 		{"GET /v1/audit", viewer, a.audit},
+		{"POST /v1/nodes/poll", nodeRole, a.poll},
+		{"GET /v1/nodes", viewer, a.listNodes},
 		// Also catches a known path with another method.
 		{"/", public, func(w http.ResponseWriter, _ *http.Request, _ string) {
 			writeError(w, 404, "not_found", "no such endpoint")
@@ -135,6 +154,9 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") && rec.status == http.StatusOK {
 			return // probes come every few seconds
 		}
+		if rec.status == http.StatusNoContent {
+			return // a poll without news: two a minute for every node
+		}
 		logged := r.URL.Path
 		if strings.Contains(rec.route, "{id}") { // someone may paste a key instead of its id; the audit log has real ids
 			_, logged, _ = strings.Cut(rec.route, " ")
@@ -163,7 +185,7 @@ func (a *API) serve(w *recorder, r *http.Request, rt route) {
 			return
 		}
 		w.actor = id.ID
-		if id.Tenant != admin && (id.Tenant != viewer || rt.role != viewer) {
+		if id.Tenant != admin && id.Tenant != rt.role {
 			w.Header().Set("Connection", "close")
 			writeError(w, 403, "forbidden", "this key's role may not do that")
 			return
@@ -269,7 +291,7 @@ func (a *API) activate(w http.ResponseWriter, r *http.Request, actor string) {
 		Version  int64 `json:"version"`
 		Expected int64 `json:"expected"` // the version the caller believes is active; 0 = none
 	}
-	if !readJSON(w, r, &req) {
+	if !readJSON(w, r, maxJSON, &req) {
 		return
 	}
 	active, err := a.store.Activate(r.Context(), actor, r.PathValue("kind"), req.Version, req.Expected)
@@ -294,7 +316,7 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request, actor string) {
 		Tenant string          `json:"tenant"`
 		Hash   json.RawMessage `json:"hash"` // raw, to tell "absent" from null: a broken import must not make a new key
 	}
-	if !readJSON(w, r, &req) {
+	if !readJSON(w, r, maxJSON, &req) {
 		return
 	}
 	if !keystore.ValidName(req.ID) || !keystore.ValidName(req.Tenant) {
@@ -382,10 +404,10 @@ func page(w http.ResponseWriter, q url.Values) (before int64, limit int, ok bool
 	return before, limit, true
 }
 
-// readJSON decodes a small JSON object into v. If that fails it answers the
+// readJSON decodes a JSON object of at most limit bytes into v. If that fails it answers the
 // request and returns false.
-func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON))
+func readJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(v)
 	if err == nil {

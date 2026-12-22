@@ -142,18 +142,18 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
     | `etag` | The last snapshot the node received, whether or not it could use it; empty at first |
     | `version` | The config version it is running; 0 if none |
     | `error` | Why it couldn't use the snapshot in `etag`; empty if it could. Cut to 1,000 bytes |
-    | `restart_required` | Settings that changed but need a restart |
+    | `restart_required` | Settings that changed but need a restart, at most 20 names of 64 bytes |
 
     - **200** with the snapshot, at once, if its `etag` differs from the node's.
     - **204** if nothing changed for 25 seconds.
     - **404 `no_active_config`** if no version of that kind was active for 25 seconds.
     - **503** if Postgres doesn't answer.
-21. **A change reaches a waiting node within about 2 seconds.** While a poll waits, `ivcontrol` reads `state.seq` once a second, and builds a snapshot only when it has moved. This works with several copies of `ivcontrol`, and a waiting poll holds no database connection.
+21. **A change reaches a waiting node within about 2 seconds.** While a poll waits, `ivcontrol` reads `state.seq` once a second for each. It builds a new snapshot only when `seq` has moved, and once for all nodes of that kind. This works with several copies of `ivcontrol`, and a waiting poll holds no database connection.
 22. **When `ivcontrol` shuts down,** waiting polls get 204 at once, so they don't use up the 10-second drain.
 
 ### Roles
 
-23. **`node`** is a third role in the admin key file. A node key may only poll. A `viewer` may not poll, because a snapshot contains key hashes. An `admin` may do everything.
+23. **`node`** is a third role in the admin key file. A node key may only poll. A `viewer` may not poll, because a snapshot contains key hashes. An `admin` may do everything. A key removed during a wait gets 401 instead of the next snapshot.
 
 ### Fleet view
 
@@ -210,7 +210,7 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
 | A leaked database backup exposes API keys | Hashes only; the pepper is not in the database (B5) |
 | A config points a route at an internal address | Admins are trusted to set upstreams; every version records who created it |
 | A bad config breaks every gateway at once | Validated before it is stored (B10); nodes keep the old config if it fails to load (4b) |
-| A stolen node key (4b) | It can read configs and key hashes, which are useless without the pepper, and add false rows to the fleet view. It can't change anything else (B23). Replace it in the admin key file and reload |
+| A stolen node key (4b) | It can read configs and key hashes, which are useless without the pepper, and add or overwrite rows in the fleet view; give each node its own key, so that `key_id` shows it. It can't change anything else (B23). Replace it in the admin key file and reload |
 | Someone poses as the control plane (4b) | TLS, required beyond loopback unless switched off explicitly; no redirects (B27) |
 | The control plane is down for long (4b) | Nodes keep running, also after a restart if they have a cache (B28, B32). Revoked keys keep working until the node reconnects, so alert on the last success (B37) |
 | Someone changes the cache file (4b) | It has the same trust as `gateway.yaml` and `keys.yaml`: whoever can write it controls the node. Mode 0600 (B32) |
