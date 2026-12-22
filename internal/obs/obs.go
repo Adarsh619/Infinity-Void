@@ -24,6 +24,9 @@ const (
 	OutcomeLimiterError   = "limiter_error"
 )
 
+// latencyBuckets are seconds: 100µs..1s. The OTel default (0, 5, 10, ...) is useless at ms scale.
+var latencyBuckets = metric.WithExplicitBucketBoundaries(0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1)
+
 // Metrics holds the instruments named in the Phase 2b spec.
 type Metrics struct {
 	requests    metric.Int64Counter
@@ -32,6 +35,10 @@ type Metrics struct {
 	failOpen    metric.Int64Counter
 	reloads     metric.Int64Counter
 	shadow      metric.Int64Counter
+
+	rlsRequests    metric.Int64Counter
+	rlsDescriptors metric.Int64Counter
+	rlsDur         metric.Float64Histogram
 }
 
 // NewMetrics creates the instruments on mp.
@@ -45,8 +52,7 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 	}
 	if m.limiterDur, err = meter.Float64Histogram("iv_limiter_duration_seconds", metric.WithUnit("s"),
 		metric.WithDescription("Route limiter decision latency."),
-		// Seconds: 100µs..1s. The OTel default (0, 5, 10, ...) is useless at ms scale.
-		metric.WithExplicitBucketBoundaries(0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1)); err != nil {
+		latencyBuckets); err != nil {
 		return nil, err
 	}
 	if m.storeErrors, err = meter.Int64Counter("iv_store_errors_total",
@@ -63,6 +69,18 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 	}
 	if m.shadow, err = meter.Int64Counter("iv_shadow_denials_total",
 		metric.WithDescription("Denials a shadow (observe-only) policy would have enforced, by policy.")); err != nil {
+		return nil, err
+	}
+	if m.rlsRequests, err = meter.Int64Counter("iv_rls_requests_total",
+		metric.WithDescription("ShouldRateLimit calls by domain and code.")); err != nil {
+		return nil, err
+	}
+	if m.rlsDescriptors, err = meter.Int64Counter("iv_rls_descriptors_total",
+		metric.WithDescription("Descriptor decisions by domain, policy and outcome.")); err != nil {
+		return nil, err
+	}
+	if m.rlsDur, err = meter.Float64Histogram("iv_rls_request_duration_seconds", metric.WithUnit("s"),
+		metric.WithDescription("ShouldRateLimit latency."), latencyBuckets); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -107,6 +125,31 @@ func (m *Metrics) ShadowDenial(ctx context.Context, policy string) {
 		return
 	}
 	m.shadow.Add(ctx, 1, metric.WithAttributes(attribute.String("policy", policy)))
+}
+
+// RLSRequest counts one ShouldRateLimit call: code is ok, over_limit, invalid, canceled or error.
+func (m *Metrics) RLSRequest(ctx context.Context, domain, code string) {
+	if m == nil {
+		return
+	}
+	m.rlsRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("domain", domain), attribute.String("code", code)))
+}
+
+// RLSDescriptor counts one descriptor decision.
+func (m *Metrics) RLSDescriptor(ctx context.Context, domain, policy, outcome string) {
+	if m == nil {
+		return
+	}
+	m.rlsDescriptors.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("domain", domain), attribute.String("policy", policy), attribute.String("outcome", outcome)))
+}
+
+// RLSDuration records how long one ShouldRateLimit call took.
+func (m *Metrics) RLSDuration(ctx context.Context, domain string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	m.rlsDur.Record(ctx, d.Seconds(), metric.WithAttributes(attribute.String("domain", domain)))
 }
 
 // Reload counts a config reload attempt.

@@ -146,3 +146,28 @@ func TestTruncateIP(t *testing.T) {
 		}
 	}
 }
+
+func TestRLSInstruments(t *testing.T) {
+	m, r := newTest(t)
+	ctx := context.Background()
+	m.RLSRequest(ctx, "edge", "ok")
+	m.RLSDescriptor(ctx, "edge", "rls.p", "over_limit")
+	m.RLSDuration(ctx, "edge", 2*time.Millisecond)
+	got := collect(t, r)
+	if n := sumFor(t, got["iv_rls_requests_total"], attribute.String("domain", "edge"), attribute.String("code", "ok")); n != 1 {
+		t.Errorf("requests = %d, want 1", n)
+	}
+	if n := sumFor(t, got["iv_rls_descriptors_total"], attribute.String("domain", "edge"),
+		attribute.String("policy", "rls.p"), attribute.String("outcome", "over_limit")); n != 1 {
+		t.Errorf("descriptors = %d, want 1", n)
+	}
+	h, isHist := got["iv_rls_request_duration_seconds"].(metricdata.Histogram[float64])
+	if !isHist || len(h.DataPoints) != 1 || h.DataPoints[0].Sum != 0.002 {
+		t.Errorf("duration = %+v, want one 2ms sample in seconds", got["iv_rls_request_duration_seconds"])
+	}
+
+	var off *Metrics // metrics are optional
+	off.RLSRequest(ctx, "d", "ok")
+	off.RLSDescriptor(ctx, "d", "p", "ok")
+	off.RLSDuration(ctx, "d", time.Millisecond)
+}

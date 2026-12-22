@@ -47,7 +47,7 @@ Source: the Envoy v3 API docs (1.41.0-dev) and `github.com/envoyproxy/go-control
    - Each shadow deny is counted when the policy decides, in `iv_shadow_denials_total{policy}`. This holds whatever the request's final outcome, even `no_route` or `unauthorized`.
    - Requests a shadow policy allows behave normally, headers included.
    - A store failure with fail-closed on a shadow policy is also admitted, as `shadow_limited`.
-3. **`ratelimitd`:** a shadow descriptor that is over its limit returns `code: OK` and `shadow_over_limit: true`. It never makes `overall_code` `OVER_LIMIT`.
+3. **`ratelimitd`:** a shadow descriptor that is over its limit returns a bare `code: OK` with no `current_limit`, because Envoy can turn that field into `X-RateLimit-*` headers. The deny is visible in metrics (behaviour 18). Envoy's `shadow_over_limit` status field is only in its 1.41-dev docs, not in the released stubs (v1.40.0). It never makes `overall_code` `OVER_LIMIT`.
 4. **Changing `shadow`** is a reloadable change.
 
 ### `ratelimitd` config (`ratelimitd.yaml`)
@@ -121,11 +121,15 @@ domains:
     - more than 16 entries in one descriptor;
     - a `key` or `value` longer than 256 bytes, or containing ␀ (which keeps the bucket-key join unambiguous);
     - an empty `domain`;
-    - `quota_mode` other than `DEFAULT`;
-    - `is_negative_hits` set.
+    - `is_negative_hits` set;
+    - a descriptor `hits_addend` of exactly 0. Envoy uses it for "check without counting", which the limiter can't do until Phase 5. Charging 1 instead would silently drain budgets.
+    
+    With Envoy's default `failure_mode_deny: false`, a rejected request is let through, so these cases must show up in `code="invalid"`.
     
     The server also caps received messages at 64 KiB.
-13. **Cost:** the descriptor's `hits_addend` if set, else the request's `hits_addend`, else 1. `limiter.NormalizeCost` then applies: 0 becomes 1, and the cost is capped at Burst+1.
+
+    `quota_mode` is not checked: it exists only in Envoy's 1.41-dev docs, and the released stubs (v1.40.0) can't read it. Reject modes other than `DEFAULT` when upgrading to stubs that have it.
+13. **Cost:** the descriptor's `hits_addend` if set, else the request's `hits_addend`, else 1. `limiter.NormalizeCost` then caps the cost at Burst+1. An unset request value arrives as 0 and counts as 1.
 14. **Decisions:**
     - Each matched descriptor calls the tiered limiter (local stage, then Valkey) with `context.WithoutCancel` and the cost.
     - **Status for a matched descriptor:**
@@ -134,12 +138,14 @@ domains:
       - `limit_remaining`: Remaining, clamped to the uint32 range.
       - `duration_until_reset`: ResetAfter.
     - **Unlimited:** `OK` with no `current_limit`. The limiter is not called; the metric outcome is `ok` with policy `none`.
-    - **Fail-open admit** (`Remaining == -1`): `OK`, with no `limit_remaining` and no `duration_until_reset`.
+    - **Fail-open admit** (`Remaining == -1`): `OK`.
     - **Fail-closed deny:** `OVER_LIMIT`.
+    - In both store-failure cases the counters are unknown, so `current_limit`, `limit_remaining` and `duration_until_reset` are left out.
     - **Shadow:** behaviour 3.
 15. **Overall result:**
     - `overall_code` is `OVER_LIMIT` if any status is `OVER_LIMIT`, otherwise `OK`.
     - Statuses keep the order of the request's descriptors.
+    - The call stops between descriptors once Envoy has hung up or its deadline has passed, and returns `Canceled` or `DeadlineExceeded`. A store call already running is allowed to finish.
     - A limiter error (not a policy decision) returns gRPC `Unavailable`, so Envoy's `failure_mode_deny` decides.
 16. **Ignored fields:** `RateLimitDescriptor.limit` overrides are ignored. The config is the authority, and the field is documented as not supported. Response headers, `raw_body` and `dynamic_metadata` are left empty.
 
@@ -151,7 +157,7 @@ domains:
     - **SIGHUP:** reloads `ratelimitd.yaml`. The new config is swapped in atomically and only when it is fully valid; limiter state is kept.
     - **Shutdown:** SIGINT or SIGTERM runs `GracefulStop`, bounded at 10 s, then `Stop`. A second signal exits at once, and a drain timeout still exits 0.
 18. **Metrics:** label values come from config only, so cardinality stays bounded.
-    - `iv_rls_requests_total{domain, code}`. A domain not in the config is labelled `unknown`; `code` is `ok`, `over_limit` or `invalid`.
+    - `iv_rls_requests_total{domain, code}`. A domain not in the config is labelled `unknown`; `code` is `ok`, `over_limit`, `invalid`, `canceled` or `error` (the `Unavailable` case).
     - `iv_rls_descriptors_total{domain, policy, outcome}`. `outcome` is `ok`, `over_limit`, `shadow_over_limit`, `fail_open` or `no_match`; `policy` is `none` for `no_match`.
     - `iv_rls_request_duration_seconds{domain}`.
     - Existing instruments reused: `iv_store_errors_total` and `iv_config_reloads_total{result}`.
@@ -166,7 +172,7 @@ domains:
 1. Phase 3 is `ratelimitd`, not the control plane: the roadmap order stands. The open question in 01-overview is answered "yes, RLS first".
 2. Use the official `go-control-plane/envoy` stubs (≥ v1.40.0) and `google.golang.org/grpc`, not vendored protos with `buf`.
 3. The config is a **compatible subset** of envoyproxy/ratelimit, with two additions (`burst`, `fail_open`). Configs that use features we don't support fail loudly rather than half-working.
-4. A descriptor `hits_addend` of 0 is treated as 1 (`NormalizeCost`). Envoy has no "check only" meaning for 0 outside `quota_mode`, which we reject.
+4. A descriptor `hits_addend` of 0 is rejected. This replaces the original assumption that Envoy gives 0 no "check only" meaning: envoyproxy/ratelimit and Envoy Gateway both do (checked 22 Dec 2026). Supporting it needs a non-counting check in the limiter, planned with Phase 5's cost accounting.
 5. The `rls.` prefix and the gateway's rejection of it are the only isolation between the two processes' buckets in a shared Valkey.
 6. Shadow mode hides rate-limit headers on the requests it would have limited. Clients see headers only for limits that are enforced.
 7. `ratelimitd`'s local stage reuses the descriptor policy, the same shortcut and caveat as the gateway.
