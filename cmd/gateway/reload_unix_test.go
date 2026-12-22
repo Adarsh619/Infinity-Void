@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/Adarsh619/infinity-void/internal/node/nodetest"
 )
 
 // syncBuffer lets the test read the log while the process writes it.
@@ -32,10 +34,10 @@ func (s *syncBuffer) String() string {
 // With a control plane there is no file to reload. SIGHUP must say so, even
 // before the first config, and must not end the process.
 func TestRunControlModeSIGHUP(t *testing.T) {
-	cp := newControlPlane(t)
+	cp := nodetest.New(t, "gateway")
 	var logs syncBuffer
-	stop := startRun(t, cp.options(t, ""), &logs)
-	waitFor(t, "first poll", func() bool { cp.mu.Lock(); defer cp.mu.Unlock(); return len(cp.reports) > 0 })
+	stop := startRun(t, controlOptions(t, cp, ""), &logs)
+	waitFor(t, "first poll", func() bool { n, _ := cp.Polls(); return n > 0 })
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}

@@ -51,7 +51,7 @@ func TestRun(t *testing.T) {
 	stopped := false
 	done := make(chan error, 1)
 	go func() {
-		err := run(ctx, func() { stopped = true }, cfg, slog.New(slog.NewJSONHandler(&logs, nil)))
+		err := run(ctx, func() { stopped = true }, options{config: cfg}, slog.New(slog.NewJSONHandler(&logs, nil)))
 		if ctx.Err() == nil { // or the client below would only report "connection refused"
 			t.Errorf("run ended early: %v", err)
 		}
@@ -122,7 +122,7 @@ func TestRunFailsFast(t *testing.T) {
 			t.Setenv(keyhash.EnvVar, tc.pepper)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := run(ctx, func() {}, cfg, slog.New(slog.DiscardHandler)); err == nil {
+			if err := run(ctx, func() {}, options{config: cfg}, slog.New(slog.DiscardHandler)); err == nil {
 				t.Fatal("run = nil, want an error")
 			}
 		})
@@ -145,7 +145,7 @@ func start(t *testing.T, valkeyAddr, extra string, logs io.Writer) (conn *grpc.C
 	t.Cleanup(cancel)
 	c := make(chan error, 1)
 	go func() {
-		err := run(ctx, func() {}, cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+		err := run(ctx, func() {}, options{config: cfg}, slog.New(slog.NewJSONHandler(logs, nil)))
 		if ctx.Err() == nil {
 			t.Errorf("run ended early: %v", err)
 		}
