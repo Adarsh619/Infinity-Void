@@ -16,17 +16,36 @@ Previous: [04 · Tech stack](04-tech-stack.md) · [Index](README.md) · Next: [0
 | Fuzz (short) | `go test -fuzz` on the config, key, header, path and descriptor code, 20 s per target; `fuzz-ok` sums them up as one check | fail on crash |
 | Vulnerabilities | `govulncheck`, CodeQL | fail on reachable vulnerabilities |
 | Dependencies | Dependabot (gomod, actions, docker) | weekly update pull requests |
-| Container scan | Trivy on built images | fail on HIGH/CRITICAL |
+| Release checks | `.github/scripts/*_test.sh` | fail on failure |
+| Image | builds `linux/amd64` and `linux/arm64`; Trivy scans the first, pinned by digest, in a job without secrets | fail on a HIGH or CRITICAL vulnerability that has a fix |
 
 All workflows set `permissions: contents: read` by default (least privilege) and pin actions by commit SHA.
 
 ## Release (`.github/workflows/release.yml`, on a `v*` tag)
 
-1. Build multi-arch binaries and images (`ko` or `docker buildx`).
-2. Generate an SBOM (`syft`, SPDX).
-3. Sign keyless with **cosign** using GitHub's OIDC token, so there is no long-lived key.
-4. Attach build provenance with GitHub artifact attestations. That reaches **SLSA Build L2**. **L3** needs a reusable workflow that keeps signing apart from the build (Phase 6). Attestations on free plans need a **public** repo.
-5. Publish a GitHub Release and push to GHCR.
+The workflow publishes one image with all three programs, `ghcr.io/adarsh619/infinity-void:<version>`, and the chart `oci://ghcr.io/adarsh619/charts/infinity-void`.
+
+1. **Check,** read-only: the tag is `vMAJOR.MINOR.PATCH`, its commit is on `main`, and it equals the chart's `version` and `appVersion`. A mistaken tag stops here, before anything is published.
+2. **Publish,** in the GitHub environment `release`, the only job that may write:
+   1. Stop if the image or chart version already exists. Versions are never overwritten, and there is no `latest`.
+   2. Build and push the image for `linux/amd64` and `linux/arm64`, with an SBOM (SPDX).
+   3. Put the image's digest into the chart, then push the chart.
+   4. Attest both with GitHub artifact attestations. They are signed through Sigstore with GitHub's OIDC token, so there is no long-lived key and no separate `cosign` step. That reaches **SLSA Build L2**. **L3** needs a reusable workflow that keeps signing apart from the build (Phase 6). Attestations on free plans need a **public** repo.
+   5. Create the GitHub Release, with the commands to verify and install.
+
+**Once, before the first release,** the owner creates the environment `release` with themselves as required reviewer, and a ruleset that protects `v*` tags. Without the environment, GitHub creates an unprotected one, and a pushed tag publishes without asking.
+
+**To release:** set `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml` through a pull request, then tag the merge commit and push the tag. Release one version at a time: a third tag cancels a second one that is still waiting.
+
+**After the first release,** make both packages public in their settings on GitHub. New packages start private, so until then nobody else can verify or install them.
+
+**Bump by hand:** Dependabot does not update the pinned digests of Trivy (`ci.yml`), BuildKit and the SBOM generator (`release.yml`).
+
+**If publishing fails,** it depends on how far it got:
+
+- **Before the image was pushed:** run the job again.
+- **After that:** the version is used up, and running the job again stops at step 1. Release the next patch version, and delete the incomplete one on GitHub if nobody uses it.
+- **Only the GitHub Release is missing:** everything else is complete. Create the Release by hand.
 
 ## Test pyramid
 

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Kubernetes; in progress, plan `docs/superpowers/plans/2026-12-23-phase4c-kubernetes.md`). In 4c, the health listener, renewed certificates and Valkey login are done; the image and release workflow, the Helm chart, the `kind` tests and the guide are left. The owner pushes release tags; nothing is published without them. The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Kubernetes; in progress, plan `docs/superpowers/plans/2026-12-23-phase4c-kubernetes.md`). In 4c, the health listener, renewed certificates, Valkey login, and the image and release workflow are done; the Helm chart, the `kind` tests and the guide are left. The owner pushes release tags; nothing is published without them. The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -118,5 +118,11 @@ The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway
 - **Config is stored as whole YAML documents,** validated with the gateway's own loaders, not as tables of routes and limits.
 
 Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
+
+Releases (`.github/workflows/release.yml`, steps in `docs/05-pipelines.md`): a `v*` tag publishes the image and the chart to GHCR.
+
+- `check-release.sh` refuses a tag that isn't on `main` or doesn't equal `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml`. It also needs exactly one line `  digest: ""` in the chart's `values.yaml`, which the workflow fills in.
+- `check-unpublished.sh` keeps a version from being overwritten. It must send the `Accept` header: without it GHCR answers 404 for versions that exist. Tests for both scripts: `bash .github/scripts/<name>_test.sh`.
+- Pin every action by commit and every image by digest. Only the `publish` job may write; the image scan in `ci.yml` gets no secrets and no Docker socket.
 
 Execution ledgers for plans live in `.superpowers/` (gitignored). They record rulings and deferred minor issues that later plans pick up.
