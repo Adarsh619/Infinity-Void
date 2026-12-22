@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,10 +21,11 @@ import (
 	promexp "go.opentelemetry.io/otel/exporters/prometheus"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/health"
+	grpchealth "google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/Adarsh619/infinity-void/internal/health"
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
@@ -42,11 +44,13 @@ const defaultConfig = "/etc/infinity-void/ratelimitd.yaml"
 type options struct {
 	config  string // "" = defaultConfig, unless control.URL is set
 	control node.Options
+	health  string // address of the health listener; "" = off
 }
 
 func main() {
 	cfgPath := flag.String("config", "", "path to ratelimitd.yaml (default "+defaultConfig+")")
 	control := node.AddFlags(flag.CommandLine)
+	healthListen := flag.String("health-listen", "", "address for /healthz and /readyz, open before the first config arrives (empty = off)")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -57,7 +61,7 @@ func main() {
 	if flag.NArg() > 0 { // flag stops at the first one and would ignore the flags after it
 		err = errors.New("unexpected argument; write boolean flags as -flag or -flag=false")
 	} else {
-		err = run(ctx, stop, options{config: *cfgPath, control: *control}, log)
+		err = run(ctx, stop, options{config: *cfgPath, control: *control, health: *healthListen}, log)
 	}
 	if err != nil {
 		log.Error("ratelimitd stopped", "err", err)
@@ -72,6 +76,13 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
+
+	// Open before anything slow, and closed last.
+	hc, err := health.Start(o.health)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = hc.Close() }()
 
 	hasher, err := keyhash.FromEnv()
 	if err != nil {
@@ -144,12 +155,12 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
 	)...)
 	rlsv3.RegisterRateLimitServiceServer(srv, rls.NewService(holder.Current, lim, hasher, metrics))
-	hs := health.NewServer() // liveness only: SERVING until shutdown, whatever Valkey's state
+	hs := grpchealth.NewServer() // liveness only: SERVING until shutdown, whatever Valkey's state
 	healthpb.RegisterHealthServer(srv, hs)
 
 	ln, err := net.Listen("tcp", cfg.GRPCListen)
 	if err != nil {
-		return err
+		return fmt.Errorf("grpc_listen: %w", err)
 	}
 	errc := make(chan error, 2)
 	go func() { errc <- srv.Serve(ln) }()
@@ -162,8 +173,14 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second,
 	}
 	if cfg.MetricsListen != "" {
-		go func() { errc <- web.ListenAndServe() }()
+		webLn, err := net.Listen("tcp", cfg.MetricsListen)
+		if err != nil {
+			srv.Stop()
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+		go func() { errc <- web.Serve(webLn) }()
 	}
+	hc.Ready()
 
 	go loc.SweepEvery(ctx, 30*time.Second)
 	if syncer == nil {
@@ -194,6 +211,7 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	case <-ctx.Done():
 	}
 	stop()
+	hc.NotReady("shutting down")
 	log.Info("shutting down", "drain", drainTimeout.String())
 	hs.Shutdown() // health checks now say NOT_SERVING
 	stopGRPC(srv, drainTimeout, log)

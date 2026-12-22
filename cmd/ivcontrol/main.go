@@ -43,7 +43,7 @@ func main() {
 	flag.StringVar(&o.listen, "listen", "127.0.0.1:8090", "admin API address; beyond loopback it needs TLS or -allow-plaintext")
 	flag.StringVar(&o.metricsListen, "metrics-listen", "", "address for /metrics and /healthz, without authentication (empty = off)")
 	flag.StringVar(&o.adminKeysFile, "admin-keys-file", "/etc/infinity-void/admin-keys.yaml", "admin key file; an entry's tenant is its role")
-	flag.StringVar(&o.tlsCert, "tls-cert", "", "TLS certificate file (PEM)")
+	flag.StringVar(&o.tlsCert, "tls-cert", "", "TLS certificate file (PEM); a renewed one is picked up within a minute")
 	flag.StringVar(&o.tlsKey, "tls-key", "", "TLS private key file (PEM)")
 	flag.BoolVar(&o.allowPlaintext, "allow-plaintext", false, "serve plain HTTP beyond loopback; only behind a proxy that terminates TLS")
 	flag.Parse()
@@ -92,11 +92,11 @@ func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	}
 	var tlsCfg *tls.Config
 	if o.tlsCert != "" {
-		cert, err := tls.LoadX509KeyPair(o.tlsCert, o.tlsKey)
+		cert, err := newCertReloader(o.tlsCert, o.tlsKey, time.Minute, log)
 		if err != nil {
-			return fmt.Errorf("-tls-cert, -tls-key: %w", err)
+			return err
 		}
-		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+		tlsCfg = &tls.Config{GetCertificate: cert.Get, MinVersion: tls.VersionTLS12}
 	}
 	hasher, err := keyhash.FromEnv()
 	if err != nil {
