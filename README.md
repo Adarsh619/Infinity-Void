@@ -25,7 +25,7 @@ Routes and limits are set in [`deploy/compose/gateway.yaml`](deploy/compose/gate
 
 ### API keys (`/api/partner`)
 
-The stack ships one **dev-only** key and a dev-only pepper (see `deploy/compose/keys.yaml`):
+The stack ships one **dev-only** key and a dev-only pepper (see `deploy/compose/keys.dev.yaml`):
 
 ```powershell
 curl.exe -i -H "X-API-Key: O5HHR6QAIPMS4WIT3QT533IHV5" http://localhost:8080/api/partner   # 200
@@ -34,14 +34,19 @@ curl.exe -i -H "X-API-Key: wrong" http://localhost:8080/api/partner             
 
 The dev key's hash was made with the dev pepper, so the dev key **stops working once you set a real `IV_KEY_PEPPER`**. Mint new keys with that pepper (below). The gateway logs a WARN at startup while the dev pepper is in use.
 
-To mint your own key, set the pepper first (`IV_KEY_PEPPER`, 32 bytes or more). Generate one with `openssl rand -hex 32`, and put it in `deploy/compose/.env` for Compose; see `.env.example`. Then run:
+To use your own keys, keep them in two files that Git ignores: `deploy/compose/.env` for the pepper and `deploy/compose/keys.yaml` for the key hashes. Never put them in `keys.dev.yaml`, which is public.
 
-```powershell
-$env:IV_KEY_PEPPER = "<same value as the gateway>"
-go run ./cmd/ivkey new -id my-app -tenant me   # prints the key once and the keys.yaml entry
-```
+1. Copy `deploy/compose/.env.example` to `deploy/compose/.env`, and set `IV_KEY_PEPPER` to the output of `openssl rand -hex 32`. The example already points `IV_KEYS_FILE` at `keys.yaml`.
+2. Mint a key:
 
-Add the printed entry to `keys.yaml` and reload the gateway (SIGHUP, see below); no restart needed. Only the HMAC hash is stored; the key itself is never written to disk.
+   ```powershell
+   $env:IV_KEY_PEPPER = "<same value as in .env>"
+   go run ./cmd/ivkey new -id my-app -tenant me   # prints the key once and the keys.yaml entry
+   ```
+
+3. Create `keys.yaml` with a first line of `keys:`, paste the printed entry under it, and run `docker compose -f deploy/compose/docker-compose.yml up -d`.
+
+For later keys, add the entry and reload the gateway (SIGHUP, see below); no restart needed. Only the HMAC hash is stored; the key itself is never written to disk.
 
 ### Metrics, logs & reload
 

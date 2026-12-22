@@ -94,3 +94,31 @@ func TestLoadEmptyFile(t *testing.T) {
 		t.Fatalf("empty file: err = %v, want \"no keys\"", err)
 	}
 }
+
+// Someone will paste a plaintext key into the wrong place. The error goes to
+// the log, so it must locate the mistake without quoting the file.
+func TestLoadErrorsNeverQuoteTheFile(t *testing.T) {
+	const pasted = "O5HHR6QAIPMS4WIT3QT533IHXX" // the shape of a real key
+	for name, content := range map[string]string{
+		"as an entry":      "keys:\n  - " + pasted + "\n",
+		"as a field name":  "keys:\n  - {id: a, " + pasted + ": x}\n",
+		"in a wrong field": "keys:\n  - {id: a, tenant: t, revoked: " + pasted + "}\n",
+		"as an alias":      "keys:\n  - {id: a, tenant: *" + pasted + "}\n",
+		"as the hash":      "keys:\n  - {id: a, tenant: t, hash: " + pasted + "}\n",
+	} {
+		p := filepath.Join(t.TempDir(), "keys.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(p)
+		if err == nil {
+			t.Fatalf("%s: loaded, want an error", name)
+		}
+		if strings.Contains(err.Error(), pasted[:6]) {
+			t.Errorf("%s: the error quotes the key: %v", name, err)
+		}
+		if !strings.Contains(err.Error(), "line") && !strings.Contains(err.Error(), "keys[0]") {
+			t.Errorf("%s: the error does not say where: %v", name, err)
+		}
+	}
+}

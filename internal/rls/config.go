@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -153,6 +154,10 @@ func build(f fileConfig) (*Config, error) {
 	}
 	if c.ValkeyAddr == "" {
 		return nil, errors.New("valkey_addr is required")
+	}
+	if _, _, err := net.SplitHostPort(c.ValkeyAddr); err != nil || strings.ContainsAny(c.ValkeyAddr, "@/") {
+		// Not quoted: it may hold a password, and errors are logged.
+		return nil, errors.New("valkey_addr must be host:port (e.g. \"valkey:6379\"), with no scheme or credentials")
 	}
 	if _, _, err := net.SplitHostPort(c.GRPCListen); err != nil {
 		return nil, fmt.Errorf("grpc_listen %q must be host:port (e.g. \":8081\")", c.GRPCListen)

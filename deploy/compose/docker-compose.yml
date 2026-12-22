@@ -28,7 +28,8 @@ services:
       IV_KEY_PEPPER: ${IV_KEY_PEPPER-dev-only-pepper-change-me-0123456789}
     volumes:
       - ./gateway.yaml:/etc/infinity-void/gateway.yaml:ro
-      - ./keys.yaml:/etc/infinity-void/keys.yaml:ro
+      # Your own keys go in keys.yaml (ignored by Git): set IV_KEYS_FILE=./keys.yaml in .env.
+      - ${IV_KEYS_FILE:-./keys.dev.yaml}:/etc/infinity-void/keys.yaml:ro
     depends_on:
       valkey:
         condition: service_healthy

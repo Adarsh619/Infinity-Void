@@ -1,6 +1,7 @@
 # DEV ONLY. Hashes below use the compose default pepper
 # (IV_KEY_PEPPER=dev-only-pepper-change-me-0123456789), so this key works
 # only against the local stack. Never reuse this file or pepper elsewhere.
+# This file is public: put your own keys in keys.yaml, which Git ignores (see README).
 #
 # dev key: O5HHR6QAIPMS4WIT3QT533IHV5   (used by test/e2e)
 keys:

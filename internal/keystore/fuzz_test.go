@@ -7,7 +7,7 @@ import (
 )
 
 func FuzzKeystoreLoad(f *testing.F) {
-	if raw, err := os.ReadFile("../../deploy/compose/keys.yaml"); err == nil {
+	if raw, err := os.ReadFile("../../deploy/compose/keys.dev.yaml"); err == nil {
 		f.Add(raw)
 	}
 	f.Add([]byte("keys:\n  - {id: k1, tenant: t, hash: " + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}\n"))

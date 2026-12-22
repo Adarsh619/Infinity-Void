@@ -95,8 +95,8 @@ func (a *App) build() (*config.Config, http.Handler, error) {
 		return nil, nil, err
 	}
 	opts := gateway.Options{Hasher: a.deps.Hasher, Preauth: a.deps.Preauth, Metrics: a.deps.Metrics, Propagator: a.deps.Propagator}
-	if cfg.APIKeysFile != "" {
-		if opts.Keys, err = keystore.Load(cfg.APIKeysFile); err != nil {
+	if cfg.KeysFile != "" {
+		if opts.Keys, err = keystore.Load(cfg.KeysFile); err != nil {
 			return nil, nil, err
 		}
 	}
