@@ -4,48 +4,9 @@ package e2e
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"os"
-	"strings"
 	"testing"
 )
-
-// devAdminKey is the DEV-ONLY key in deploy/compose/admin-keys.dev.yaml. It
-// works only with the compose default pepper.
-const devAdminKey = "X3QJJLOTJTBVRR4TOSF2LTJPXA"
-
-func control(t *testing.T, method, path, body string, want int) map[string]any {
-	t.Helper()
-	base := os.Getenv("CONTROL_URL")
-	if base == "" {
-		base = "http://localhost:8090"
-	}
-	req, err := http.NewRequest(method, base+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+devAdminKey)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("%v (is the compose stack up?)", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.StatusCode != want {
-		t.Fatalf("%s %s = %d, want %d: %s", method, path, resp.StatusCode, want, raw)
-	}
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
 
 // Random names, so it can run again on the same database. It activates nothing.
 func TestControlPlane(t *testing.T) {

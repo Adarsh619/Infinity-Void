@@ -8,7 +8,7 @@ A distributed rate limiter and API gateway, written in Go. The gateway runs limi
 
 The same engine also runs as a gRPC rate-limit service that Envoy can call.
 
-> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. Phase 4, the control plane, is in progress. See the [documentation index](docs/README.md).
+> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. Phase 4 is in progress: the control plane works, and Kubernetes packaging is next. See the [documentation index](docs/README.md).
 
 ## Quick start
 
@@ -84,7 +84,7 @@ curl.exe -s -o NUL -w "%{http_code} " -H "X-Test-Id: me" "http://localhost:10000
 
 ### Control plane (`ivcontrol`)
 
-`ivcontrol` keeps configs as numbered versions and API keys in Postgres, with an audit log, behind an admin API. **Gateways and `ratelimitd` don't use it yet:** until Phase 4b they read their own files.
+`ivcontrol` keeps configs as numbered versions and API keys in Postgres, with an audit log, behind an admin API. The gateway and `ratelimitd` read their own files by default. They can [take their config from the control plane](#run-nodes-from-the-control-plane) instead.
 
 The stack runs it on `http://localhost:8090` with a **dev-only** admin key:
 
@@ -109,6 +109,50 @@ To use your own admin key, first set your own pepper as described under [API key
 
 After later edits, reload with `docker compose -f deploy/compose/docker-compose.yml kill -s HUP ivcontrol`.
 
+### Run nodes from the control plane
+
+With `docker-compose.control.yml` added, the gateway and `ratelimitd` take their config from `ivcontrol`, and the gateway its API keys too. A change reaches them within about 2 seconds, without a reload.
+
+**If you use your own pepper and admin keys,** the nodes need their own key first. With the dev defaults, skip this.
+
+- Set `$env:IV_KEY_PEPPER` to the value in `.env`, and mint a key: `go run ./cmd/ivkey new -id my-nodes -tenant node`.
+- Add the printed entry to `admin-keys.yaml`, and set `IV_NODE_KEY` in `.env` to the key itself.
+- If `ivcontrol` is already running, let it read the file: `docker compose -f deploy/compose/docker-compose.yml kill -s HUP ivcontrol`.
+- In the steps below, put your own admin key into `$auth`.
+
+1. Start the stack. On a new database, both programs wait, without opening a port, until a config of their kind is active:
+
+   ```powershell
+   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.control.yml up -d --build
+   ```
+
+2. Upload both configs and activate them. This is for a new database, where each is version 1:
+
+   ```powershell
+   $api = "http://localhost:8090"; $auth = "Authorization: Bearer X3QJJLOTJTBVRR4TOSF2LTJPXA"
+   curl.exe -s -H $auth --data-binary "@deploy/compose/gateway.yaml" "$api/v1/configs/gateway/versions"
+   curl.exe -s -H $auth --data-binary "@deploy/compose/ratelimitd.yaml" "$api/v1/configs/ratelimitd/versions"
+   '{"version":1,"expected":0}' | curl.exe -s -H $auth -d "@-" "$api/v1/configs/gateway/activate"
+   '{"version":1,"expected":0}' | curl.exe -s -H $auth -d "@-" "$api/v1/configs/ratelimitd/activate"
+   ```
+
+   Otherwise use the version number that each upload returns. On a 409, `active` in the answer is the value for `expected`.
+
+3. See what the nodes run, and create an API key for `/api/partner`:
+
+   ```powershell
+   curl.exe -s -H $auth "$api/v1/nodes"
+   '{"id":"my-app","tenant":"me"}' | curl.exe -s -H $auth -d "@-" "$api/v1/keys"   # shows the key once
+   ```
+
+   Keys from `keys.dev.yaml` or `keys.yaml` don't work here until you import them ([how](docs/07-api.md#create-an-api-key)).
+
+**To go back to files,** run `up -d` without the second `-f`. Any `up -d` without it does the same. The files then decide again: keys created in the control plane stop working, and a key you revoked only there works again if it is still in the key file.
+
+**To start over with an empty database,** use both files: `docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.control.yml down -v`. With only the first one, the nodes keep their saved config and would start from it.
+
+**If the control plane is down,** the nodes keep running, and after a restart they use their last good config. API keys you revoke in the meantime keep working until the nodes reach it again.
+
 ## Development
 
 ```powershell
@@ -118,6 +162,7 @@ go test ./...                                                     # unit tests
 #   docker run -d -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD=test public.ecr.aws/docker/library/postgres:18
 $env:VALKEY_ADDR="localhost:6380"; $env:IV_TEST_DATABASE_URL="postgres://postgres:test@localhost:15432/postgres"; go test -tags=integration ./...
 go test -tags=e2e ./test/e2e/                                     # needs the compose stack
+go test -tags=e2econtrol ./test/e2e/                              # needs the stack with docker-compose.control.yml
 ```
 
 The p50/p99 load-test baseline is in [docs/05-pipelines.md](docs/05-pipelines.md#results).

@@ -102,6 +102,9 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 		metric.WithDescription("When the control plane last answered, as Unix time; 0 = not since the start.")); err != nil {
 		return nil, err
 	}
+	for _, result := range []string{"success", "failure"} { // so that an alert sees the first failure as an increase
+		m.reloads.Add(context.Background(), 0, metric.WithAttributes(attribute.String("result", result)))
+	}
 	return m, nil
 }
 

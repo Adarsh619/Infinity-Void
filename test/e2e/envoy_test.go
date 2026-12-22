@@ -12,30 +12,6 @@ import (
 	"testing"
 )
 
-func envoyURL() string {
-	if u := os.Getenv("ENVOY_URL"); u != "" {
-		return u
-	}
-	return "http://localhost:10000"
-}
-
-// viaEnvoy sends one GET through Envoy, which asks ratelimitd about id.
-func viaEnvoy(t *testing.T, path, id string) *http.Response {
-	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, envoyURL()+path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("X-Test-Id", id)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("GET %s: %v (is the compose stack up?)", path, err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	return resp
-}
-
 // Both routes allow 5 per minute and id (deploy/compose/ratelimitd.yaml), so
 // one token comes back every 12s: far slower than these loops.
 func TestEnvoyRateLimited(t *testing.T) {

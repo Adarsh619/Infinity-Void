@@ -1,12 +1,16 @@
-# DEV ONLY. The hash below uses the compose default pepper
-# (IV_KEY_PEPPER=dev-only-pepper-change-me-0123456789), so this key works
+# DEV ONLY. The hashes below use the compose default pepper
+# (IV_KEY_PEPPER=dev-only-pepper-change-me-0123456789), so these keys work
 # only against the local stack. Never reuse this file or pepper elsewhere.
 # This file is public: put your own admin keys in admin-keys.yaml, which Git ignores (see README).
 #
-# An admin key's tenant is its role: admin or viewer (read only).
+# An admin key's tenant is its role: admin, viewer (read only) or node (a gateway or ratelimitd).
 #
 # dev admin key: X3QJJLOTJTBVRR4TOSF2LTJPXA   (used by test/e2e)
+# dev node key:  3IJKMW5TD6IM3PUU2R2VY5TRES   (used by docker-compose.control.yml)
 keys:
   - id: dev-admin
     tenant: admin
     hash: 8812536e985ef3819b2d8982b5a6e07cff389583199b4215fa3d8d4fc9f04978
+  - id: dev-node
+    tenant: node
+    hash: db42fea3e802cecfef45b12190ebaac4762f471f42a1a6b128aa07625d670768

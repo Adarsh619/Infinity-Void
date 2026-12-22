@@ -1,0 +1,22 @@
+# The gateway and ratelimitd take config and API keys from ivcontrol instead of files:
+#   docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/docker-compose.control.yml up -d --build
+# They wait until a config of their kind is active (see "Run nodes from the control plane" in the README).
+services:
+  gateway:
+    # Plain HTTP to ivcontrol is acceptable only on this stack's internal network.
+    command: ["-control-url", "http://ivcontrol:8090", "-control-allow-plaintext", "-node-name", "compose-gateway", "-state-dir", "/var/lib/infinity-void"]
+    environment: &node
+      # Unset = DEV-ONLY key from admin-keys.dev.yaml. Your own: a key with the role node.
+      IV_NODE_KEY: ${IV_NODE_KEY-3IJKMW5TD6IM3PUU2R2VY5TRES}
+    volumes:
+      - gateway-state:/var/lib/infinity-void # the last good config, for a restart while ivcontrol is down
+
+  ratelimitd:
+    command: ["-control-url", "http://ivcontrol:8090", "-control-allow-plaintext", "-node-name", "compose-ratelimitd", "-state-dir", "/var/lib/infinity-void"]
+    environment: *node
+    volumes:
+      - ratelimitd-state:/var/lib/infinity-void
+
+volumes:
+  gateway-state:
+  ratelimitd-state:

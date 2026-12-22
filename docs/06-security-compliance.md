@@ -9,6 +9,7 @@ Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md) · Next: [07 
 | Threat | Example | Control |
 |---|---|---|
 | Spoofing | Forged `X-Forwarded-For` to dodge per-IP limits | Trust XFF only from `trusted_proxies`; otherwise use `RemoteAddr` |
+| Spoofing | Someone poses as the control plane | Nodes require `https://` beyond loopback unless told otherwise, and don't follow redirects |
 | Tampering | Request smuggling (CL/TE desync) | Go strict parsing, HTTP/2 upstream preferred, reject ambiguous framing |
 | Repudiation | Admin changes a policy silently | Append-only `audit_log` in Postgres names the admin key behind every change |
 | Information disclosure | Raw API keys or IPs in logs or Valkey | HMAC-SHA-256 with a pepper for keys; truncate IPs (/24, /48) in logs |
@@ -32,6 +33,7 @@ These are known and documented rather than fixed:
 | `IV_KEY_PEPPER` | HMAC pepper for API-key hashes and client-IP bucket names. It must be 32 bytes or more, with no surrounding whitespace. | Environment variable of the gateway, `ratelimitd`, `ivcontrol` and `ivkey`. Never stored in a file in the repo. Compose has a **dev-only** default. | Rotating it invalidates every key hash, in `keys.yaml`, `admin-keys.yaml` and the control plane's database. Re-mint the keys, then swap the files and the pepper together. |
 | API keys | Partner credentials | Shown once by `ivkey`. Only their hashes live in `keys.yaml`. | Revoke with `revoked: true`, then mint a new key. |
 | Admin keys | Access to the `ivcontrol` API; an admin can change every limit | Shown once by `ivkey`. Hashes live in `admin-keys.yaml`, which Git ignores. | Replace the entry and send SIGHUP to `ivcontrol`. |
+| `IV_NODE_KEY` | An admin key with the role `node`. It can read every config and all API key hashes, and add or overwrite rows in the list of nodes. It can change nothing else. The same data is cached in `-state-dir` (mode 0600), and whoever can write that file controls the node. | Environment of the gateway and `ratelimitd`; never logged. Its hash is in `admin-keys.yaml`. Compose has a **dev-only** default. | Add a second node key and send SIGHUP to `ivcontrol`. Restart the nodes with it, then remove the old entry and send SIGHUP again. |
 | `IV_DATABASE_URL` / `PGPASSWORD` | Postgres access for `ivcontrol`. Its role owns the tables, so whoever holds it could remove the audit log's protection. | Environment of `ivcontrol`; never logged. Compose has a **dev-only** default (`IV_POSTGRES_PASSWORD`). | Change the role's password in Postgres, then restart `ivcontrol`. |
 
 ## Privacy
