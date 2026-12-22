@@ -29,8 +29,8 @@ flowchart LR
   end
   E[Envoy / Envoy Gateway] -->|gRPC rls.proto v3| R[ratelimitd]
   R --> V
-  CP[Control plane<br/>admin API] -->|watch stream: versioned policies| G1 & G2 & G3 & R
-  CP --> PG[(Postgres<br/>policies, tenants, key hashes)]
+  CP[Control plane<br/>admin API] -->|long polling: versioned configs| G1 & G2 & G3 & R
+  CP --> PG[(Postgres<br/>configs, key hashes, audit log)]
   G1 & G2 & G3 & R -->|OTLP| O[OTel Collector] --> P[Prometheus/Grafana + Tempo]
   G1 & G2 & G3 -->|HTTP/2 preferred| U[Upstream services]
 ```
@@ -83,7 +83,9 @@ Algorithm details: [03 · Algorithms](03-algorithms.md).
 
 The `{…}` hash tag keeps each key on one cluster slot. Single-key scripts are always slot-safe.
 
-**Postgres** (control plane, Phase 4): `tenants`, `api_keys(key_hmac, tenant_id, created_at, revoked_at)`, `routes`, `policies(id, version, rate, period, burst, fail_open, shadow, dimensions)`, `policy_versions`, `audit_log`.
+**Postgres** (control plane, Phase 4): `configs(kind, version, body, …)`, `active(kind, version)`, `api_keys(id, tenant, hash, …, revoked_at)`, `audit_log(id, at, actor, action, target)` and `state(seq)`.
+
+A config is stored as one whole, versioned YAML document, not as `routes` and `policies` tables (decided 22 Dec 2026). The control plane checks it with the gateway's own loader, and a rollback activates an older version. The cost is that single routes can't be edited through the API. Details are in the [Phase 4 spec](superpowers/specs/2026-12-22-phase4-control-plane-design.md).
 
 API keys are stored as **HMAC-SHA-256 with a secret pepper**, never in plain text. Valkey keys use the same HMAC, so a dump of Valkey contains no raw keys or raw IPs.
 

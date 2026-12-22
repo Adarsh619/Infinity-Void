@@ -10,8 +10,8 @@ Previous: [03 · Algorithms](03-algorithms.md) · [Index](README.md) · Next: [0
 | HTTP proxy | `net/http` + `httputil.ReverseProxy` | Standard library, strict parsing, HTTP/2 built in. *fasthttp:* doesn't follow the HTTP spec strictly, which is a smuggling risk. |
 | Counter store | **Valkey 8** (BSD-3) | Redis 8 is AGPLv3/RSAL/SSPL. Dragonfly is under the BSL. KeyDB development has slowed. Valkey runs the same Lua scripts and commands. |
 | Store client | `github.com/redis/go-redis/v9` | Works with Valkey; supports cluster, pipelining and `Script` (EVALSHA with fallback to EVAL). |
-| Config store | **Postgres 17** (Phase 4) | Versioned policies, audit log. |
-| Control-plane API | gRPC + protobuf (`buf`) | Streams policy updates to nodes. Envoy `rls.proto` v3 for `ratelimitd`. |
+| Config store | **Postgres 18** (Phase 4), client `pgx/v5` | Versioned configs, audit log. *Postgres 19:* first released in November 2026, too new. |
+| Control-plane API | JSON over HTTP; nodes fetch changes by long polling (4b) | Needs no code generation, passes ordinary proxies, works with `curl`. *gRPC stream:* more machinery to save about a second. `ratelimitd` still speaks Envoy's `rls.proto` v3. |
 | Config file | YAML (`gopkg.in/yaml.v3`) | Human-edited local config in Phases 1–3. |
 | Observability | OpenTelemetry SDK, then Collector, Prometheus, Grafana, Tempo | OTel graduated in CNCF (May 2026); one SDK covers metrics and traces. |
 | Local env | Docker Compose: valkey, gateway, upstream echo | Runs on one laptop. |
@@ -25,16 +25,18 @@ Previous: [03 · Algorithms](03-algorithms.md) · [Index](README.md) · Next: [0
 infinity-void/
 ├── cmd/
 │   ├── gateway/          # data-plane binary
-│   └── ratelimitd/       # Envoy RLS gRPC service (Phase 3)
+│   ├── ratelimitd/       # Envoy RLS gRPC service (Phase 3)
+│   ├── ivcontrol/        # control plane admin API (Phase 4)
+│   └── ivkey/            # mints API keys and admin keys
 ├── internal/
 │   ├── limiter/          # Policy, Decision, Limiter interface, GCRA math
 │   │   ├── local/        # in-memory GCRA
 │   │   ├── valkey/       # Lua GCRA store
 │   │   └── tiered.go     # local -> global, fail-open, blocked cache
 │   ├── gateway/          # router, key extraction, middleware, proxy
+│   ├── control/          # Postgres store, migrations, admin API
 │   ├── headers/          # 429 + RateLimit header writers
-│   └── config/           # YAML load + validate (Phase 4: watch stream)
-├── api/proto/            # protobufs (Phase 4; ratelimitd uses Envoy's published stubs)
+│   └── config/           # YAML load + validate (Phase 4b: fetched from ivcontrol)
 ├── deploy/
 │   ├── compose/          # docker-compose.yml, sample config
 │   └── helm/             # (Phase 4)

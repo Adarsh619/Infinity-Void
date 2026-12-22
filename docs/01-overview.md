@@ -58,6 +58,6 @@ An original, open-source, distributed rate limiter and API gateway, written in G
 
 ## Open questions
 
-1. GCRA or sliding-window-counter as the default *global* algorithm? This draft says GCRA: one key, one timestamp, exact. Sliding window is kept as an option.
+1. ~~GCRA or sliding-window-counter as the default *global* algorithm?~~ **Decided (22 Dec 2026):** GCRA: one key, one timestamp, exact. Sliding window is kept as an option.
 2. ~~Should `ratelimitd` (Envoy compatibility) come before the control plane?~~ **Decided (20 Dec 2026):** yes. It shipped in Phase 3; the control plane is Phase 4.
-3. Do you plan to monetise this? If yes, the EU Cyber Resilience Act starts to apply. See doc 06.
+3. ~~Do you plan to monetise this?~~ **Decided (22 Dec 2026):** no. If that changes, the EU Cyber Resilience Act starts to apply. See doc 06.

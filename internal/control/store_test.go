@@ -543,10 +543,11 @@ func TestMissingStateRow(t *testing.T) {
 	}
 }
 
-// A connection that goes silent, as when a firewall drops it, must not hang a
-// request: the server's own timeouts can't reach us.
-func TestSilentConnection(t *testing.T) {
-	u, err := url.Parse(newURL(t))
+// silentProxy forwards to the Postgres in rawURL until silent is set, or until
+// a client sends trigger. From then on it swallows everything, as a firewall may.
+func silentProxy(t *testing.T, rawURL, trigger string) (proxied string, silent *atomic.Bool, hangUp func()) {
+	t.Helper()
+	u, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,15 +557,18 @@ func TestSilentConnection(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	server := u.Host
-	var silent atomic.Bool
+	silent = new(atomic.Bool)
 	conns := make(chan net.Conn, 100)
-	pipe := func(dst, src net.Conn) {
+	pipe := func(dst, src net.Conn, trigger string) {
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := src.Read(buf)
 			if err != nil {
 				_ = dst.Close()
 				return
+			}
+			if trigger != "" && strings.Contains(string(buf[:n]), trigger) {
+				silent.Store(true)
 			}
 			if !silent.Load() {
 				_, _ = dst.Write(buf[:n])
@@ -583,21 +587,54 @@ func TestSilentConnection(t *testing.T) {
 				continue
 			}
 			conns <- c
-			go pipe(b, c)
-			go pipe(c, b)
+			go pipe(b, c, trigger)
+			go pipe(c, b, "")
 		}
 	}()
 	u.Host = ln.Addr().String()
-	s, err := Open(context.Background(), u.String())
+	return u.String(), silent, func() {
+		for len(conns) > 0 {
+			_ = (<-conns).Close()
+		}
+	}
+}
+
+// Stopping while Postgres is silent during a migration must be quick too.
+func TestOpenCanceledWhileSilent(t *testing.T) {
+	proxied, silent, hangUp := silentProxy(t, newURL(t), "pg_advisory_xact_lock")
+	t.Cleanup(hangUp)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		s, err := Open(ctx, proxied)
+		if err == nil {
+			s.Close()
+		}
+		done <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !silent.Load(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the migration never started")
+		}
+	}
+	begin := time.Now()
+	cancel()
+	if err := <-done; err == nil || time.Since(begin) > 3*time.Second {
+		t.Errorf("Open: err %v, %v after the cancel; want a quick failure", err, time.Since(begin))
+	}
+}
+
+// A connection that goes silent, as when a firewall drops it, must not hang a
+// request: the server's own timeouts can't reach us.
+func TestSilentConnection(t *testing.T) {
+	proxied, silent, hangUp := silentProxy(t, newURL(t), "")
+	s, err := Open(context.Background(), proxied)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	t.Cleanup(func() { // runs before s.Close, which waits 15s for a silent peer
-		for len(conns) > 0 {
-			_ = (<-conns).Close()
-		}
-	})
+	t.Cleanup(hangUp) // let the pool finish closing
 	addVersion(t, s, "gateway", "a: 1")
 	s.timeout = 300 * time.Millisecond
 	silent.Store(true)
@@ -617,5 +654,12 @@ func TestSilentConnection(t *testing.T) {
 	silent.Store(false)
 	if err := s.Ping(context.Background()); err != nil {
 		t.Errorf("no recovery once the connection works again: %v", err)
+	}
+
+	silent.Store(true)
+	begin := time.Now()
+	s.Close()
+	if took := time.Since(begin); took > 3*time.Second {
+		t.Errorf("Close took %v: with the 10s drain, shutdown would pass Compose's 15s kill", took)
 	}
 }

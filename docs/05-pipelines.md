@@ -66,6 +66,12 @@ The metrics are defined in the [Phase 2 spec, "2b behaviour"](superpowers/specs/
 
 Alert on `code="invalid"`, `"error"` and `"canceled"` (Envoy timed out), and on `domain="unknown"` (a domain typo, so no limits apply). With Envoy's default `failure_mode_deny: false`, all of these let requests through.
 
+`ivcontrol` serves `iv_config_reloads_total` (reloads of its admin key file) and:
+
+| Metric | Type | Labels |
+|---|---|---|
+| `iv_control_requests_total` | counter | `route` (the endpoint's pattern, or `none`), `code` |
+
 ## Results
 
 ### Phase 1 k6 baseline (16 Dec 2026)

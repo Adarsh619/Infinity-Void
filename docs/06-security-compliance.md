@@ -1,6 +1,6 @@
 # 06 · Security, privacy & legal
 
-Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md)
+Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md) · Next: [07 · Control plane API](07-api.md)
 
 > Not legal advice. These items are tracked live in Notion: the **Security Checklist** and **AI Legal Checklist** (Project = Infinity Void).
 
@@ -10,10 +10,10 @@ Previous: [05 · Pipelines](05-pipelines.md) · [Index](README.md)
 |---|---|---|
 | Spoofing | Forged `X-Forwarded-For` to dodge per-IP limits | Trust XFF only from `trusted_proxies`; otherwise use `RemoteAddr` |
 | Tampering | Request smuggling (CL/TE desync) | Go strict parsing, HTTP/2 upstream preferred, reject ambiguous framing |
-| Repudiation | Admin changes a policy silently | Append-only `audit_log` in Postgres (Phase 4) |
+| Repudiation | Admin changes a policy silently | Append-only `audit_log` in Postgres names the admin key behind every change |
 | Information disclosure | Raw API keys or IPs in logs or Valkey | HMAC-SHA-256 with a pepper for keys; truncate IPs (/24, /48) in logs |
 | Denial of service | Floods; huge bodies; slowloris | Per-IP limit before auth, body size limits, `ReadHeaderTimeout`, `MaxHeaderBytes` |
-| Elevation of privilege | Unauthenticated admin API | Admin API on a separate listener, mTLS or token, off by default |
+| Elevation of privilege | Unauthenticated admin API | `ivcontrol` is a separate program with admin keys and roles. It listens on loopback by default and refuses other addresses without TLS or an explicit `-allow-plaintext` |
 
 OWASP API Security Top 10 (2023): the project's main job is **API4, Unrestricted Resource Consumption**. Weighted cost (Phase 5) covers bypass by batching, such as GraphQL batching.
 
@@ -29,8 +29,10 @@ These are known and documented rather than fixed:
 
 | Secret | What it is | Where it lives | Rotation |
 |---|---|---|---|
-| `IV_KEY_PEPPER` | HMAC pepper for API-key hashes and client-IP bucket names. It must be 32 bytes or more, with no surrounding whitespace. | Environment variable of the gateway and of `ivkey`. Never stored in a file in the repo. Compose has a **dev-only** default. | Rotating it invalidates every key hash: re-mint the keys with `ivkey`, then swap `keys.yaml` and the pepper together. |
+| `IV_KEY_PEPPER` | HMAC pepper for API-key hashes and client-IP bucket names. It must be 32 bytes or more, with no surrounding whitespace. | Environment variable of the gateway, `ratelimitd`, `ivcontrol` and `ivkey`. Never stored in a file in the repo. Compose has a **dev-only** default. | Rotating it invalidates every key hash, in `keys.yaml`, `admin-keys.yaml` and the control plane's database. Re-mint the keys, then swap the files and the pepper together. |
 | API keys | Partner credentials | Shown once by `ivkey`. Only their hashes live in `keys.yaml`. | Revoke with `revoked: true`, then mint a new key. |
+| Admin keys | Access to the `ivcontrol` API; an admin can change every limit | Shown once by `ivkey`. Hashes live in `admin-keys.yaml`, which Git ignores. | Replace the entry and send SIGHUP to `ivcontrol`. |
+| `IV_DATABASE_URL` / `PGPASSWORD` | Postgres access for `ivcontrol`. Its role owns the tables, so whoever holds it could remove the audit log's protection. | Environment of `ivcontrol`; never logged. Compose has a **dev-only** default (`IV_POSTGRES_PASSWORD`). | Change the role's password in Postgres, then restart `ivcontrol`. |
 
 ## Privacy
 

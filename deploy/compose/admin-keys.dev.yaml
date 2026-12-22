@@ -1,0 +1,12 @@
+# DEV ONLY. The hash below uses the compose default pepper
+# (IV_KEY_PEPPER=dev-only-pepper-change-me-0123456789), so this key works
+# only against the local stack. Never reuse this file or pepper elsewhere.
+# This file is public: put your own admin keys in admin-keys.yaml, which Git ignores (see README).
+#
+# An admin key's tenant is its role: admin or viewer (read only).
+#
+# dev admin key: X3QJJLOTJTBVRR4TOSF2LTJPXA   (used by test/e2e)
+keys:
+  - id: dev-admin
+    tenant: admin
+    hash: 8812536e985ef3819b2d8982b5a6e07cff389583199b4215fa3d8d4fc9f04978

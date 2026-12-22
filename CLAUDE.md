@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/06`. Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; in progress), 4b (nodes fetch config and keys) and 4c (Helm, images, secret manager). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; next) and 4c (Helm, images, secret manager). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -31,7 +31,7 @@ docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # relo
 
 - **Integration tests fail, not skip,** without `IV_TEST_DATABASE_URL`. Each test gets its own schema. The store tests take about 15s on Windows, 3s on Linux.
 - **Preview:** `.claude/launch.json` runs the Compose stack as `gateway` on port 8080. Stop any stack already running first; the port is fixed.
-- **Other local ports:** Envoy is on 127.0.0.1:10000 and `ratelimitd` metrics on 127.0.0.1:19091. Its gRPC port (8081) has no auth and is not published.
+- **Other local ports:** Envoy is on 127.0.0.1:10000 and `ratelimitd` metrics on 127.0.0.1:19091. Its gRPC port (8081) has no auth and is not published. `ivcontrol` is on 127.0.0.1:8090, its metrics on 127.0.0.1:19092. The stack's Postgres is not published.
 - **Ports 6380 and 19090 locally:** host ports 6379 and 9090 belong to another project (`shopsphere-redis-1`, `shopsphere-s3-1`). Don't stop them. Compose maps metrics to host 19090.
 - **After recreating containers,** wait about 5s before the e2e tests: Envoy fails open until it resolves `ratelimitd`'s new address.
 - **`-race`, Unix-only tests and real fuzzing** don't work natively here: there's no gcc, no SIGHUP, and file-based fuzz targets run about one input per second. Use Linux in Docker, as CI does (the volumes are only caches):
@@ -69,7 +69,7 @@ Config is loaded by `internal/config`:
 
 - `gateway.yaml` is decoded strictly (unknown keys are errors) into config-only structs, so the limiter package carries no YAML tags.
 - Policy names must be unique: the name is the bucket namespace. `Policy.Validate` allows only `[A-Za-z0-9_.-]{1,64}` and rejects policies whose span overflows or whose rate truncates by more than 1%.
-- Real keys and peppers live only in files Git ignores: `deploy/compose/keys.yaml` (selected with `IV_KEYS_FILE`) and `deploy/compose/.env`. `keys.dev.yaml` is the public DEV-ONLY sample that Compose uses by default.
+- Real keys and peppers live only in files Git ignores: `deploy/compose/keys.yaml` and `admin-keys.yaml` (selected with `IV_KEYS_FILE` and `IV_ADMIN_KEYS_FILE`) and `deploy/compose/.env`. `keys.dev.yaml` and `admin-keys.dev.yaml` are the public DEV-ONLY samples that Compose uses by default.
 - Errors and logs never repeat a value that could hold a credential (`upstream`, `valkey_addr`, anything in `keys.yaml`): they say where the problem is instead. CodeQL judges by name, so don't give a non-secret field a name like `APIKeys...` (hence `Config.KeysFile` for `api_keys_file`).
 - One YAML document only. An explicit `store_timeout` must be > 0.
 - `path_prefix` must be a clean absolute path; one trailing slash is trimmed (`/api/` matches as `/api`).
@@ -101,7 +101,9 @@ Phase 2a/2b additions:
 
 Shadow mode (`shadow: true` in `gateway.yaml`, `shadow_mode: true` in `ratelimitd.yaml`) counts denials without enforcing them. The limiter ignores `Policy.Shadow`; the callers act on it.
 
-The control plane (`internal/control`) is under construction; gateways don't use it until 4b:
+The control plane (`cmd/ivcontrol`, `internal/control`) works, but gateways don't use it until 4b:
+
+- **`cmd/ivcontrol`:** settings are flags, secrets are `IV_DATABASE_URL` (or `PGPASSWORD`) and `IV_KEY_PEPPER`. `checkListen` refuses any non-loopback address without TLS or `-allow-plaintext`. SIGHUP reloads only the admin key file, all or nothing. The 10s drain plus `Store.Close`'s 2s limit must stay under Compose's 15s.
 
 - **`store.go`:** all changes go through `write`: one transaction that increments `state.seq` first (which locks the row, so writes are ordered), makes the change and adds its audit row. Return `errNoChange` when there is nothing to record.
 - **Errors:** `mapErr` turns Postgres errors a caller can act on into `ErrNotFound`, `ErrExists` and `ErrInvalid`. Never return Postgres's detail text or the database URL: they can hold a key hash or a password.
