@@ -21,6 +21,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/testport"
 )
 
 func dial(t *testing.T, addr string) *grpc.ClientConn {
@@ -34,19 +35,9 @@ func dial(t *testing.T, addr string) *grpc.ClientConn {
 	return conn
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
-
 // The whole process against an in-memory Valkey: serve, limit, report, stop.
 func TestRun(t *testing.T) {
-	grpcAddr, metricsAddr := freeAddr(t), freeAddr(t)
+	grpcAddr, metricsAddr := testport.Addr(t), testport.Addr(t)
 	cfg := filepath.Join(t.TempDir(), "ratelimitd.yaml")
 	yaml := "grpc_listen: '" + grpcAddr + "'\nmetrics_listen: '" + metricsAddr + "'\nvalkey_addr: '" + miniredis.RunT(t).Addr() + "'\n" +
 		"store_timeout: 1s\ndomains: [{domain: d, descriptors: [{key: k, rate_limit: {unit: hour, requests_per_unit: 1}}]}]\n"
@@ -59,7 +50,13 @@ func TestRun(t *testing.T) {
 	var logs bytes.Buffer
 	stopped := false
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, func() { stopped = true }, cfg, slog.New(slog.NewJSONHandler(&logs, nil))) }()
+	go func() {
+		err := run(ctx, func() { stopped = true }, cfg, slog.New(slog.NewJSONHandler(&logs, nil)))
+		if ctx.Err() == nil { // or the client below would only report "connection refused"
+			t.Errorf("run ended early: %v", err)
+		}
+		done <- err
+	}()
 
 	conn := dial(t, grpcAddr)
 	rpc, cancelRPC := context.WithTimeout(context.Background(), 10*time.Second)
@@ -115,7 +112,7 @@ func TestRunFailsFast(t *testing.T) {
 		"no pepper":         {base, ""},
 		"bad config":        {"nope: 1\n", keyhash.DevPepper},
 		"grpc port busy":    {"grpc_listen: '" + busy.Addr().String() + "'\n" + base, keyhash.DevPepper},
-		"metrics port busy": {"grpc_listen: '" + freeAddr(t) + "'\nmetrics_listen: '" + busy.Addr().String() + "'\n" + base, keyhash.DevPepper},
+		"metrics port busy": {"grpc_listen: '" + testport.Addr(t) + "'\nmetrics_listen: '" + busy.Addr().String() + "'\n" + base, keyhash.DevPepper},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := filepath.Join(t.TempDir(), "ratelimitd.yaml")
@@ -136,7 +133,7 @@ func TestRunFailsFast(t *testing.T) {
 // stop is what SIGTERM does; done gets run's result.
 func start(t *testing.T, valkeyAddr, extra string, logs io.Writer) (conn *grpc.ClientConn, metricsURL, cfg string, stop func(), done <-chan error) {
 	t.Helper()
-	grpcAddr, metricsAddr := freeAddr(t), freeAddr(t)
+	grpcAddr, metricsAddr := testport.Addr(t), testport.Addr(t)
 	cfg = filepath.Join(t.TempDir(), "ratelimitd.yaml")
 	yaml := "grpc_listen: '" + grpcAddr + "'\nmetrics_listen: '" + metricsAddr + "'\nvalkey_addr: '" + valkeyAddr + "'\n" + extra +
 		"domains: [{domain: d, descriptors: [{key: k, rate_limit: {unit: hour, requests_per_unit: 5}}]}]\n"
@@ -147,7 +144,13 @@ func start(t *testing.T, valkeyAddr, extra string, logs io.Writer) (conn *grpc.C
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := make(chan error, 1)
-	go func() { c <- run(ctx, func() {}, cfg, slog.New(slog.NewJSONHandler(logs, nil))) }()
+	go func() {
+		err := run(ctx, func() {}, cfg, slog.New(slog.NewJSONHandler(logs, nil)))
+		if ctx.Err() == nil {
+			t.Errorf("run ended early: %v", err)
+		}
+		c <- err
+	}()
 	conn = dial(t, grpcAddr)
 	rpc, cancelRPC := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelRPC()

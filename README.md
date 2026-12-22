@@ -8,7 +8,7 @@ A distributed rate limiter and API gateway, written in Go. The gateway runs limi
 
 The same engine also runs as a gRPC rate-limit service that Envoy can call.
 
-> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. The control plane is next. See the [documentation index](docs/README.md).
+> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. Phase 4, the control plane, is in progress. See the [documentation index](docs/README.md).
 
 ## Quick start
 
@@ -81,6 +81,33 @@ curl.exe -s -o NUL -w "%{http_code} " -H "X-Test-Id: me" "http://localhost:10000
 - **No authentication:** anyone who can reach the gRPC port (8081) can spend quota. Keep it on a private network.
 - **Metrics and health:** `http://localhost:19091/metrics` and `/healthz`. `/healthz` and the gRPC health check are liveness only.
 - **Reload:** as for the gateway, with `kill -s HUP ratelimitd`. A change to `grpc_listen`, `metrics_listen`, `valkey_addr` or `store_timeout` needs a restart.
+
+### Control plane (`ivcontrol`)
+
+`ivcontrol` keeps configs as numbered versions and API keys in Postgres, with an audit log, behind an admin API. **Gateways and `ratelimitd` don't use it yet:** until Phase 4b they read their own files.
+
+The stack runs it on `http://localhost:8090` with a **dev-only** admin key:
+
+```powershell
+$auth = "Authorization: Bearer X3QJJLOTJTBVRR4TOSF2LTJPXA"
+curl.exe -s -H $auth --data-binary "@deploy/compose/ratelimitd.yaml" "http://localhost:8090/v1/configs/ratelimitd/versions?comment=first"
+curl.exe -s -H $auth "http://localhost:8090/v1/audit"
+```
+
+Every endpoint and setting is in [docs/07-api.md](docs/07-api.md). Metrics are at `http://localhost:19092/metrics`.
+
+To use your own admin key, first set your own pepper as described under [API keys](#api-keys-apipartner). The dev admin key stops working then. Next:
+
+1. Mint a key. Its tenant is the role, `admin` or `viewer`:
+
+   ```powershell
+   go run ./cmd/ivkey new -id alice -tenant admin
+   ```
+
+2. Create `deploy/compose/admin-keys.yaml`, which Git ignores, with a first line of `keys:` and the printed entry under it.
+3. Uncomment `IV_ADMIN_KEYS_FILE=./admin-keys.yaml` in `deploy/compose/.env`, and run `docker compose -f deploy/compose/docker-compose.yml up -d`.
+
+After later edits, reload with `docker compose -f deploy/compose/docker-compose.yml kill -s HUP ivcontrol`.
 
 ## Development
 

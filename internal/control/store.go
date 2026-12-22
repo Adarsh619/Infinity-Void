@@ -84,14 +84,28 @@ func Open(ctx context.Context, url string) (*Store, error) {
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
 	if err := migrate(ctx, pool); err != nil {
-		pool.Close()
+		closePool(pool)
 		return nil, fmt.Errorf("postgres: %w", err)
 	}
 	return &Store{pool: pool, timeout: 5 * time.Second}, nil
 }
 
-// Close waits for running queries and closes every connection.
-func (s *Store) Close() { s.pool.Close() }
+// Close closes every connection.
+func (s *Store) Close() { closePool(s.pool) }
+
+// closePool gives up waiting after 2s: a silent Postgres would hold it for
+// 15s, and the process is about to end anyway.
+func closePool(pool *pgxpool.Pool) {
+	done := make(chan struct{})
+	go func() {
+		pool.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+}
 
 // Ping reports whether Postgres answers.
 func (s *Store) Ping(ctx context.Context) error {

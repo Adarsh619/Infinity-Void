@@ -64,3 +64,45 @@ services:
         condition: service_started
       echo:
         condition: service_started
+
+  postgres:
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    restart: unless-stopped # like ivcontrol, which can't start without it
+    # No published port: only this stack can reach it.
+    environment:
+      POSTGRES_USER: ivcontrol
+      # Unset = DEV-ONLY default. Used when the volume is first created, not afterwards.
+      POSTGRES_PASSWORD: ${IV_POSTGRES_PASSWORD-dev-only-postgres-password}
+    volumes:
+      - postgres:/var/lib/postgresql # not .../data: version 18 keeps its data one level up
+    healthcheck: # over TCP: the temporary server that sets up the database has no TCP port
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "ivcontrol"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Control plane admin API. The gateway and ratelimitd don't use it until Phase 4b.
+  ivcontrol:
+    build:
+      context: ../..
+    entrypoint: ["/ivcontrol"]
+    # Plain HTTP is safe here only because the port below is bound to localhost.
+    command: ["-listen", ":8090", "-allow-plaintext", "-metrics-listen", ":9090"]
+    restart: unless-stopped
+    stop_grace_period: 15s # > its 10s drain
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:19092:9090" # metrics
+    environment:
+      <<: *pepper
+      IV_DATABASE_URL: postgres://ivcontrol@postgres:5432/ivcontrol?sslmode=disable
+      PGPASSWORD: ${IV_POSTGRES_PASSWORD-dev-only-postgres-password} # not in the URL, where some characters need escaping
+    volumes:
+      # Your own admin keys go in admin-keys.yaml (ignored by Git): set IV_ADMIN_KEYS_FILE in .env.
+      - ${IV_ADMIN_KEYS_FILE:-./admin-keys.dev.yaml}:/etc/infinity-void/admin-keys.yaml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres:

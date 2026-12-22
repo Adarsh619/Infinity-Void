@@ -15,6 +15,9 @@ coverage.*
 keys.yaml
 keys.*.yaml
 !keys.dev.yaml
+admin-keys.yaml
+admin-keys.*.yaml
+!admin-keys.dev.yaml
 *.pem
 *.key
 *.p12
