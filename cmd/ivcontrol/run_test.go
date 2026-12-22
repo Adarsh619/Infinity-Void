@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/testport"
 )
 
 const (
@@ -65,16 +66,6 @@ func newURL(t *testing.T) string {
 	return u.String()
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
-
 func writeAdminKeys(t *testing.T, path string, keys ...string) {
 	t.Helper()
 	h, err := keyhash.New([]byte(pepper))
@@ -94,7 +85,7 @@ func writeAdminKeys(t *testing.T, path string, keys ...string) {
 func newOptions(t *testing.T) options {
 	t.Helper()
 	t.Setenv(keyhash.EnvVar, pepper)
-	o := options{listen: freeAddr(t), metricsListen: freeAddr(t), adminKeysFile: filepath.Join(t.TempDir(), "admin-keys.yaml")}
+	o := options{listen: testport.Addr(t), metricsListen: testport.Addr(t), adminKeysFile: filepath.Join(t.TempDir(), "admin-keys.yaml")}
 	writeAdminKeys(t, o.adminKeysFile, adminKey)
 	return o
 }
