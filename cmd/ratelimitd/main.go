@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -27,6 +28,7 @@ import (
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 	"github.com/Adarsh619/infinity-void/internal/limiter/local"
 	"github.com/Adarsh619/infinity-void/internal/limiter/valkey"
+	"github.com/Adarsh619/infinity-void/internal/node"
 	"github.com/Adarsh619/infinity-void/internal/obs"
 	"github.com/Adarsh619/infinity-void/internal/rls"
 )
@@ -34,15 +36,30 @@ import (
 // drainTimeout bounds graceful shutdown; Compose's stop_grace_period (15s) is longer.
 const drainTimeout = 10 * time.Second
 
+const defaultConfig = "/etc/infinity-void/ratelimitd.yaml"
+
+// options say where the config comes from: a file or the control plane.
+type options struct {
+	config  string // "" = defaultConfig, unless control.URL is set
+	control node.Options
+}
+
 func main() {
-	cfgPath := flag.String("config", "/etc/infinity-void/ratelimitd.yaml", "path to ratelimitd.yaml")
+	cfgPath := flag.String("config", "", "path to ratelimitd.yaml (default "+defaultConfig+")")
+	control := node.AddFlags(flag.CommandLine)
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := run(ctx, stop, *cfgPath, log); err != nil {
+	var err error
+	if flag.NArg() > 0 { // flag stops at the first one and would ignore the flags after it
+		err = errors.New("unexpected argument; write boolean flags as -flag or -flag=false")
+	} else {
+		err = run(ctx, stop, options{config: *cfgPath, control: *control}, log)
+	}
+	if err != nil {
 		log.Error("ratelimitd stopped", "err", err)
 		os.Exit(1)
 	}
@@ -50,7 +67,7 @@ func main() {
 
 // run serves until ctx ends; stop restores default signal handling so a
 // second Ctrl-C / SIGTERM during the drain exits at once.
-func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) error {
+func run(ctx context.Context, stop func(), o options, log *slog.Logger) error {
 	// Before any slow startup work: an unhandled SIGHUP would end the process.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -73,9 +90,32 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 		return err
 	}
 
-	holder, err := rls.NewHolder(cfgPath, metrics, log)
-	if err != nil {
-		return err
+	var (
+		holder *rls.Holder
+		syncer *node.Syncer // nil = run from a file
+	)
+	if o.control.URL == "" {
+		if holder, err = rls.NewHolder(cmp.Or(o.config, defaultConfig), metrics, log); err != nil {
+			return err
+		}
+	} else {
+		if o.config != "" {
+			return errors.New("-config and -control-url exclude each other")
+		}
+		if syncer, err = node.New(o.control, "ratelimitd", hasher, metrics, log); err != nil {
+			return err
+		}
+		go onSIGHUP(ctx, hup, func() { log.Info("SIGHUP: nothing to reload, config comes from the control plane") })
+		if err := syncer.Start(ctx, func(s node.Snapshot) error {
+			c, err := rls.Parse([]byte(s.Config))
+			if err == nil {
+				holder = rls.NewHolderWith(c, metrics, log)
+			}
+			return err
+		}); err != nil {
+			log.Info("stopped before a config arrived")
+			return nil
+		}
 	}
 	cfg := holder.Current() // for the restart-only settings
 
@@ -126,17 +166,27 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	}
 
 	go loc.SweepEvery(ctx, 30*time.Second)
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-hup:
-				_, _ = holder.Reload() // logs and counts the result itself
-			}
-		}
-	}()
+	if syncer == nil {
+		go onSIGHUP(ctx, hup, func() { _, _ = holder.Reload() }) // logs and counts the result itself
+	}
 	log.Info("ratelimitd listening", "grpc", cfg.GRPCListen, "metrics", cfg.MetricsListen, "domains", len(cfg.Domains), "valkey", cfg.ValkeyAddr)
+
+	if syncer != nil {
+		syncCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			syncer.Run(syncCtx, func(s node.Snapshot) ([]string, error) {
+				c, err := rls.Parse([]byte(s.Config))
+				if err != nil {
+					metrics.Reload(syncCtx, false)
+					return nil, err
+				}
+				return holder.Apply(c), nil
+			})
+		}()
+		defer func() { cancel(); <-done }() // it may be writing its cache
+	}
 
 	var serveErr error
 	select {
@@ -148,6 +198,18 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	hs.Shutdown() // health checks now say NOT_SERVING
 	stopGRPC(srv, drainTimeout, log)
 	return errors.Join(serveErr, web.Close()) // metrics stay up through the drain
+}
+
+// onSIGHUP calls f on every SIGHUP until ctx ends.
+func onSIGHUP(ctx context.Context, hup <-chan os.Signal, f func()) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			f()
+		}
+	}
 }
 
 // stopGRPC lets in-flight calls finish within timeout, then cuts the rest off.

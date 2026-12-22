@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -11,83 +10,20 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
 	"github.com/Adarsh619/infinity-void/internal/keyhash"
-	"github.com/Adarsh619/infinity-void/internal/node"
+	"github.com/Adarsh619/infinity-void/internal/node/nodetest"
 	"github.com/Adarsh619/infinity-void/internal/testport"
 )
 
-// controlPlane is a fake ivcontrol: it answers a poll once it has a snapshot
-// that the node hasn't seen.
-type controlPlane struct {
-	*httptest.Server
-	mu      sync.Mutex
-	snap    *node.Snapshot
-	reports []node.Report
-}
-
-func newControlPlane(t *testing.T) *controlPlane {
-	c := &controlPlane{}
-	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var rep node.Report
-		if err := json.NewDecoder(r.Body).Decode(&rep); err != nil || r.Header.Get("Authorization") != "Bearer NODEKEY" {
-			t.Errorf("poll: %v, Authorization %q", err, r.Header.Get("Authorization"))
-		}
-		c.mu.Lock()
-		c.reports = append(c.reports, rep)
-		c.mu.Unlock()
-		for r.Context().Err() == nil {
-			c.mu.Lock()
-			snap := c.snap
-			c.mu.Unlock()
-			if snap != nil && snap.ETag != rep.ETag {
-				_ = json.NewEncoder(w).Encode(snap)
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}))
-	t.Cleanup(c.Close)
-	return c
-}
-
-// Close also ends the polls that wait.
-func (c *controlPlane) Close() {
-	c.CloseClientConnections()
-	c.Server.Close()
-}
-
-func (c *controlPlane) publish(t *testing.T, version int64, config string, keys ...string) {
-	t.Helper()
-	h, err := keyhash.New([]byte(keyhash.DevPepper))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := node.Snapshot{Kind: "gateway", Version: version, Config: config, PepperCheck: node.PepperCheck(h)}
-	for _, k := range keys {
-		s.Keys = append(s.Keys, node.Key{ID: strings.ToLower(k), Tenant: "t", Hash: h.Sum(k)})
-	}
-	s.ETag = s.Sum()
-	c.mu.Lock()
-	c.snap = &s
-	c.mu.Unlock()
-}
-
-func (c *controlPlane) last() node.Report {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.reports[len(c.reports)-1]
-}
-
-func (c *controlPlane) options(t *testing.T, stateDir string) options {
+func controlOptions(t *testing.T, cp *nodetest.ControlPlane, stateDir string) options {
 	t.Helper()
 	t.Setenv(keyhash.EnvVar, keyhash.DevPepper)
-	return options{control: node.Options{URL: c.URL, Name: "gw-1", StateDir: stateDir, Key: "NODEKEY"}}
+	return options{control: cp.Options(stateDir)}
 }
 
 // startRun runs the gateway; stop is what SIGTERM does.
@@ -139,31 +75,31 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 func TestRunFollowsControlPlane(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer up.Close()
-	cp := newControlPlane(t)
+	cp := nodetest.New(t, "gateway")
 	addr, metricsAddr := testport.Addr(t), testport.Addr(t)
 	doc := func(listen, prefix string) string {
 		return "listen: '" + listen + "'\nmetrics_listen: '" + metricsAddr + "'\nvalkey_addr: '" + miniredis.RunT(t).Addr() + "'\nstore_timeout: 1s\napi_keys_file: keys.yaml\nroutes:\n" +
 			"  - {path_prefix: " + prefix + ", upstream: '" + up.URL + "', key: api_key, policy: {name: p, rate: 1000, period: 1s, burst: 1000}}\n"
 	}
 	first := doc(addr, "/a")
-	cp.publish(t, 1, first, "K1", "K2")
+	cp.Publish(1, first, "K1", "K2")
 	dir := t.TempDir()
 	var logs bytes.Buffer // read only after run returns
-	stop := startRun(t, cp.options(t, dir), &logs)
+	stop := startRun(t, controlOptions(t, cp, dir), &logs)
 	url := "http://" + addr
 	waitFor(t, "start", func() bool { return get(url+"/a", "K1") == 200 })
 	if c := get(url+"/a", "OTHER"); c != 401 {
 		t.Errorf("unknown key: %d, want 401", c)
 	}
 
-	cp.publish(t, 1, first, "K2") // K1 is revoked
+	cp.Publish(1, first, "K2") // K1 is revoked
 	waitFor(t, "revocation", func() bool { return get(url+"/a", "K1") == 401 })
 	if c := get(url+"/a", "K2"); c != 200 {
 		t.Errorf("the other key: %d", c)
 	}
 
-	cp.publish(t, 2, "routes: [", "K2")
-	waitFor(t, "error report", func() bool { r := cp.last(); return r.Error != "" && r.Version == 1 })
+	cp.Publish(2, "routes: [", "K2")
+	waitFor(t, "error report", func() bool { _, r := cp.Polls(); return r.Error != "" && r.Version == 1 })
 	if c := get(url+"/a", "K2"); c != 200 {
 		t.Errorf("after a broken config: %d, want the old one to run", c)
 	}
@@ -176,16 +112,16 @@ func TestRunFollowsControlPlane(t *testing.T) {
 	if !regexp.MustCompile(`(?m)^iv_config_reloads_total\{.*result="failure".*\} 1$`).Match(metrics) {
 		t.Error("the broken config isn't counted once as a failed reload")
 	}
-	cp.publish(t, 3, doc("127.0.0.1:1", "/b"), "K2")
+	cp.Publish(3, doc("127.0.0.1:1", "/b"), "K2")
 	waitFor(t, "restart report", func() bool {
-		r := cp.last()
+		_, r := cp.Polls()
 		return r.Version == 3 && r.Error == "" && strings.Join(r.RestartRequired, ",") == "listen,valkey_addr"
 	})
 	if a, b := get(url+"/a", "K2"), get(url+"/b", "K2"); a != 404 || b != 200 {
 		t.Errorf("after version 3: /a %d, /b %d; want 404 and 200", a, b)
 	}
-	cp.publish(t, 4, first, "K2")
-	waitFor(t, "version 4", func() bool { r := cp.last(); return r.Version == 4 && len(r.RestartRequired) == 0 })
+	cp.Publish(4, first, "K2")
+	waitFor(t, "version 4", func() bool { _, r := cp.Polls(); return r.Version == 4 && len(r.RestartRequired) == 0 })
 
 	cp.Close()
 	if c := get(url+"/a", "K2"); c != 200 {
@@ -194,12 +130,12 @@ func TestRunFollowsControlPlane(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Errorf("run = %v, want nil", err)
 	}
-	if strings.Contains(logs.String(), "NODEKEY") {
+	if strings.Contains(logs.String(), nodetest.Key) {
 		t.Error("the log contains the node key")
 	}
 
 	logs.Reset()
-	stop = startRun(t, cp.options(t, dir), &logs)
+	stop = startRun(t, controlOptions(t, cp, dir), &logs)
 	waitFor(t, "start from the cache", func() bool { return get(url+"/a", "K2") == 200 })
 	if c := get(url+"/a", "K1"); c != 401 {
 		t.Errorf("a key revoked before the outage: %d, want 401", c)
@@ -214,10 +150,10 @@ func TestRunFollowsControlPlane(t *testing.T) {
 
 // Without any config the gateway waits, and can still be stopped.
 func TestRunWaitsForConfig(t *testing.T) {
-	cp := newControlPlane(t)
+	cp := nodetest.New(t, "gateway")
 	var logs bytes.Buffer
-	stop := startRun(t, cp.options(t, t.TempDir()), &logs)
-	waitFor(t, "first poll", func() bool { cp.mu.Lock(); defer cp.mu.Unlock(); return len(cp.reports) > 0 })
+	stop := startRun(t, controlOptions(t, cp, t.TempDir()), &logs)
+	waitFor(t, "first poll", func() bool { n, _ := cp.Polls(); return n > 0 })
 	begin := time.Now()
 	if err := stop(); err != nil || time.Since(begin) > 2*time.Second {
 		t.Errorf("run = %v after %v, want nil at once", err, time.Since(begin))
@@ -234,17 +170,17 @@ func TestRunListenerFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = busy.Close() }()
-	cp := newControlPlane(t)
-	cp.publish(t, 1, "listen: '"+busy.Addr().String()+"'\nvalkey_addr: '127.0.0.1:1'\nroutes: [{path_prefix: /, upstream: 'http://up:80', key: ip, policy: {name: p, rate: 1, period: 1s, burst: 1}}]\n")
+	cp := nodetest.New(t, "gateway")
+	cp.Publish(1, "listen: '"+busy.Addr().String()+"'\nvalkey_addr: '127.0.0.1:1'\nroutes: [{path_prefix: /, upstream: 'http://up:80', key: ip, policy: {name: p, rate: 1, period: 1s, burst: 1}}]\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := run(ctx, func() {}, cp.options(t, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil {
+	if err := run(ctx, func() {}, controlOptions(t, cp, ""), slog.New(slog.DiscardHandler)); err == nil || ctx.Err() != nil {
 		t.Errorf("run = %v, want the listener's error, and no hang", err)
 	}
 }
 
 func TestRunModes(t *testing.T) {
-	cp := newControlPlane(t)
+	cp := nodetest.New(t, "gateway")
 	for name, tc := range map[string]struct {
 		change func(*options)
 		want   string
@@ -252,7 +188,7 @@ func TestRunModes(t *testing.T) {
 		"both":        {func(o *options) { o.config = "gateway.yaml" }, "-config"},
 		"no node key": {func(o *options) { o.control.Key = "" }, "IV_NODE_KEY"},
 	} {
-		o := cp.options(t, "")
+		o := controlOptions(t, cp, "")
 		tc.change(&o)
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		if err := run(ctx, func() {}, o, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), tc.want) {

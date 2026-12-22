@@ -96,3 +96,42 @@ func TestHolderRestartRequired(t *testing.T) {
 		t.Errorf("log = %q, want a restart warning", logs)
 	}
 }
+
+// Apply is Reload for a config that didn't come from a file (Phase 4b).
+func TestHolderApply(t *testing.T) {
+	parse := func(yaml string) *Config {
+		t.Helper()
+		c, err := Parse([]byte(yaml))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	r, logs := sdkmetric.NewManualReader(), &bytes.Buffer{}
+	m, err := obs.NewMetrics(sdkmetric.NewMeterProvider(sdkmetric.WithReader(r)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHolderWith(parse(descriptors("{key: k, "+limit+"}")), m, slog.New(slog.NewJSONHandler(logs, nil)))
+	if h.Current().Domains["d"][0].Key != "k" {
+		t.Fatalf("first config = %+v", h.Current())
+	}
+	next := strings.Replace(descriptors("{key: k2, "+limit+"}"), "v:6379", "other:6379", 1)
+	restart := h.Apply(parse("grpc_listen: ':9000'\nmetrics_listen: ':9001'\nstore_timeout: 9ms\n" + next))
+	if got := strings.Join(restart, " "); got != "grpc_listen metrics_listen valkey_addr store_timeout" {
+		t.Errorf("restart = %q", got)
+	}
+	c := h.Current()
+	if c.GRPCListen != ":8081" || c.MetricsListen != "" || c.ValkeyAddr != "v:6379" || c.StoreTimeout != 5*time.Millisecond {
+		t.Errorf("running values changed: %+v", c)
+	}
+	if c.Domains["d"][0].Key != "k2" {
+		t.Error("the new limits were not applied")
+	}
+	if restart := h.Apply(parse(descriptors("{key: k3, " + limit + "}"))); len(restart) != 0 {
+		t.Errorf("back to the running values: restart = %v", restart)
+	}
+	if got := counts(t, r, "iv_config_reloads_total"); got["result=success"] != 2 {
+		t.Errorf("reloads = %v", got)
+	}
+}
