@@ -9,7 +9,7 @@ Infinity Void is a distributed rate limiter and API gateway written in Go (modul
 ## Owner rules
 
 - **Approval:** ask before every `git commit`, `git push` and PR merge, and get explicit approval for each one.
-- **Branches:** `main` is protected (ruleset `protect-main`). Work goes on one branch per task, merged through a PR that needs the checks `test`, `lint`, `vuln` and `integration` to pass.
+- **Branches:** `main` is protected (ruleset `protect-main`). Work goes on one branch per task, merged through a PR that needs the checks `test`, `lint`, `vuln`, `integration` and `fuzz-ok` to pass. Merge only when GitHub reports the PR as `CLEAN`: `UNSTABLE` means a check that isn't required, such as CodeQL, has failed.
 - **Commits:** sign off with `git commit -s` and add the `Co-Authored-By` trailer.
 - **Planning:** plan and execute phases with the superpowers skills (writing-plans, executing-plans, TDD) plus `andrej-karpathy-skills:karpathy-guidelines`. Write the failing test first.
 - **Status:** after each task, list what is still pending.
@@ -19,7 +19,7 @@ Infinity Void is a distributed rate limiter and API gateway written in Go (modul
 ```powershell
 go test ./...                                   # unit tests (miniredis, no Docker)
 go test -run TestGCRARefill ./internal/limiter/ # single test
-go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates
+go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags e2e to cover test/e2e)
 govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 $env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...   # real Valkey
@@ -30,7 +30,12 @@ docker compose -f deploy/compose/docker-compose.yml kill -s HUP gateway   # relo
 
 - **Other local ports:** Envoy is on 127.0.0.1:10000 and `ratelimitd` metrics on 127.0.0.1:19091. Its gRPC port (8081) has no auth and is not published.
 - **Ports 6380 and 19090 locally:** host ports 6379 and 9090 belong to another project (`shopsphere-redis-1`, `shopsphere-s3-1`). Don't stop them. Compose maps metrics to host 19090.
-- **`-race` is CI-only:** there's no gcc on this Windows machine.
+- **After recreating containers,** wait about 5s before the e2e tests: Envoy fails open until it resolves `ratelimitd`'s new address.
+- **`-race`, Unix-only tests and real fuzzing** don't work natively here: there's no gcc, no SIGHUP, and file-based fuzz targets run about one input per second. Use Linux in Docker, as CI does (the volumes are only caches):
+
+  ```powershell
+  docker run --rm -v "${PWD}:/src:ro" -v iv-gomod:/go/pkg/mod -v iv-gocache:/root/.cache/go-build -w /src golang:1.27.5 go test -race ./...
+  ```
 - **Load test:** k6 isn't installed; run it in Docker. Start the stack with `-f deploy/compose/docker-compose.bench.yml` added (bench route `/api/bench`, no preauth), then pipe `test/load/basic.js` into `grafana/k6` (commands in the script header and `docs/05-pipelines.md` Results). Bring the stack back up without the override afterwards.
 
 ## Architecture
@@ -53,7 +58,7 @@ Limiter calls use `context.WithoutCancel(r.Context())`: a client hang-up must no
 The limiter engine (`internal/limiter`):
 
 - **`gcra.go`:** the pure GCRA math (TAT in µs). `NormalizeCost` caps cost at Burst+1 to prevent int64 overflow, and every store must apply it.
-- **`local/`:** an in-memory store with 64 mutex shards. Idle keys are removed by `Sweep`.
+- **`local/`:** an in-memory store with 64 mutex shards. Idle keys are removed by `Sweep`; each binary runs `SweepEvery`.
 - **`valkey/`:** the same math in one atomic Lua script (`gcra.lua`) using the server `TIME`. Keys look like `iv:{policy:key}`. Always build the client with `valkey.NewClient`: it sets `ContextTimeoutEnabled`, without which the per-call timeout does not bound a hung server.
 - **`tiered.go`:** the local stage, then the global stage. A local deny is final. On a store error, the policy's `FailOpen` decides. `Remaining: -1` means the counters are unknown, and no `X-RateLimit-*` headers are sent.
 
@@ -62,10 +67,10 @@ Config is loaded by `internal/config`:
 - `gateway.yaml` is decoded strictly (unknown keys are errors) into config-only structs, so the limiter package carries no YAML tags.
 - Policy names must be unique: the name is the bucket namespace. `Policy.Validate` allows only `[A-Za-z0-9_.-]{1,64}` and rejects policies whose span overflows or whose rate truncates by more than 1%.
 - Real keys and peppers live only in files Git ignores: `deploy/compose/keys.yaml` (selected with `IV_KEYS_FILE`) and `deploy/compose/.env`. `keys.dev.yaml` is the public DEV-ONLY sample that Compose uses by default.
-- Errors and logs never repeat a value that could hold a credential (`upstream`, `valkey_addr`, anything in `keys.yaml`): they say where the problem is instead.
+- Errors and logs never repeat a value that could hold a credential (`upstream`, `valkey_addr`, anything in `keys.yaml`): they say where the problem is instead. CodeQL judges by name, so don't give a non-secret field a name like `APIKeys...` (hence `Config.KeysFile` for `api_keys_file`).
 - One YAML document only. An explicit `store_timeout` must be > 0.
 - `path_prefix` must be a clean absolute path; one trailing slash is trimmed (`/api/` matches as `/api`).
-- `listen` and `metrics_listen` must be `host:port` and must not share a port.
+- `listen`, `metrics_listen` and `valkey_addr` must be `host:port`, and the two listeners must not share a port.
 - `upstream` needs a host and no userinfo, query or fragment. `header:<Name>` must be an RFC 9110 token.
 - `rate_limit_headers` (reloadable): `legacy` (default, `X-RateLimit-*`), `ietf` (`RateLimit` + `RateLimit-Policy`, draft-12, q = Burst, w = time to refill), `both` or `none`. A 429 always has `Retry-After`.
 
