@@ -86,7 +86,10 @@ curl.exe -s -o NUL -w "%{http_code} " -H "X-Test-Id: me" "http://localhost:10000
 
 ```powershell
 go test ./...                                                     # unit tests
-$env:VALKEY_ADDR="localhost:6380"; go test -tags=integration ./...  # needs: docker run -d -p 6380:6379 valkey/valkey:8
+# integration tests need a throwaway Valkey and Postgres:
+#   docker run -d -p 6380:6379 valkey/valkey:8
+#   docker run -d -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD=test public.ecr.aws/docker/library/postgres:18
+$env:VALKEY_ADDR="localhost:6380"; $env:IV_TEST_DATABASE_URL="postgres://postgres:test@localhost:15432/postgres"; go test -tags=integration ./...
 go test -tags=e2e ./test/e2e/                                     # needs the compose stack
 ```
 
