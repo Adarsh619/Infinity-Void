@@ -19,9 +19,12 @@ repo() {
   git update-ref refs/remotes/origin/main HEAD
 }
 
+# Every commit gets its own message: equal commits made in the same second have the same hash.
+commits=0
 commit() {
+  commits=$((commits + 1))
   git -c core.autocrlf=false add -A
-  git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m test
+  git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m "test $commits"
 }
 
 # want <ok|text of the error> <name of the case> <tag>, in the current repository.
