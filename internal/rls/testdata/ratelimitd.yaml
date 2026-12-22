@@ -1,0 +1,16 @@
+grpc_listen: ":8081"
+metrics_listen: ":9091"
+valkey_addr: "valkey:6379"
+store_timeout: 5ms
+domains:
+  - domain: edge
+    descriptors:
+      - key: remote_address # any value: one bucket per address
+        rate_limit: {unit: second, requests_per_unit: 10}
+      - key: generic_key
+        value: partner
+        rate_limit: {name: partner, unit: minute, requests_per_unit: 100, burst: 20, fail_open: false}
+        descriptors:
+          - key: path
+            shadow_mode: true
+            rate_limit: {unit: second, requests_per_unit: 5}
