@@ -1,6 +1,8 @@
 package control
 
 import (
+	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,6 +86,9 @@ func NewAPI(s *Store, admins func() *keystore.Store, h *keyhash.Hasher, m *obs.M
 		{"GET /v1/configs/{kind}/versions", viewer, a.listVersions},
 		{"GET /v1/configs/{kind}/versions/{version}", viewer, a.getVersion},
 		{"POST /v1/configs/{kind}/activate", admin, a.activate},
+		{"POST /v1/keys", admin, a.createKey},
+		{"GET /v1/keys", viewer, a.listKeys},
+		{"POST /v1/keys/{id}/revoke", admin, a.revokeKey},
 		{"GET /v1/audit", viewer, a.audit},
 		// Also catches a known path with another method.
 		{"/", public, func(w http.ResponseWriter, _ *http.Request, _ string) {
@@ -130,7 +135,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") && rec.status == http.StatusOK {
 			return // probes come every few seconds
 		}
-		a.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.status,
+		logged := r.URL.Path
+		if strings.Contains(rec.route, "{id}") { // someone may paste a key instead of its id; the audit log has real ids
+			_, logged, _ = strings.Cut(rec.route, " ")
+		}
+		a.log.Info("request", "method", r.Method, "path", logged, "status", rec.status,
 			"duration_ms", float64(time.Since(start).Microseconds())/1000, "actor", rec.actor)
 	}()
 	if r.URL.Path != path.Clean(r.URL.Path) { // the mux would redirect, in HTML
@@ -277,6 +286,71 @@ func (a *API) activate(w http.ResponseWriter, r *http.Request, actor string) {
 	writeJSON(w, 200, map[string]any{"active": active})
 }
 
+// createKey makes a key, or imports one by its hash. A new key is in the answer
+// and nowhere else: it can't be shown again.
+func (a *API) createKey(w http.ResponseWriter, r *http.Request, actor string) {
+	var req struct {
+		ID     string          `json:"id"`
+		Tenant string          `json:"tenant"`
+		Hash   json.RawMessage `json:"hash"` // raw, to tell "absent" from null: a broken import must not make a new key
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if !keystore.ValidName(req.ID) || !keystore.ValidName(req.Tenant) {
+		writeError(w, 400, "bad_request", "id and tenant must be 1 to 64 letters, digits, _ or -")
+		return
+	}
+	var key, hash string
+	if req.Hash == nil {
+		key = rand.Text() // 128 bits
+		hash = a.h.Sum(key)
+	} else if err := json.Unmarshal(req.Hash, &hash); err != nil || !keystore.ValidHash(hash) {
+		// Not quoted: it may be the key itself, pasted by mistake.
+		writeError(w, 400, "bad_request", "hash must be the 64 lowercase hex characters that ivkey prints")
+		return
+	} else if _, isAdmin := a.admins().Lookup(hash); isAdmin {
+		writeError(w, 400, "bad_request", "that is an admin key; it must not work on the gateways as well")
+		return
+	}
+	k, err := a.store.AddKey(r.Context(), actor, req.ID, req.Tenant, hash)
+	if err != nil {
+		a.storeError(w, r, err)
+		return
+	}
+	writeJSON(w, 201, struct {
+		Key
+		Plain string `json:"key,omitempty"`
+	}{k, key})
+}
+
+func (a *API) listKeys(w http.ResponseWriter, r *http.Request, _ string) {
+	q := r.URL.Query()
+	if q.Has("before") {
+		writeError(w, 400, "bad_request", "keys are listed by id: use after=<last id>, not before")
+		return
+	}
+	_, limit, ok := page(w, q)
+	if !ok {
+		return
+	}
+	ks, err := a.store.Keys(r.Context(), q.Get("after"), limit)
+	if err != nil {
+		a.storeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"keys": ks})
+}
+
+func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, actor string) {
+	id := r.PathValue("id")
+	if err := a.store.RevokeKey(r.Context(), actor, id); err != nil {
+		a.storeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": id, "revoked": true})
+}
+
 func (a *API) audit(w http.ResponseWriter, r *http.Request, _ string) {
 	before, limit, ok := page(w, r.URL.Query())
 	if !ok {
@@ -331,6 +405,11 @@ func bodyError(w http.ResponseWriter, err error) {
 	if errors.As(err, &tooLarge) {
 		w.Header().Set("Connection", "close")
 		writeError(w, 413, "body_too_large", fmt.Sprintf("at most %d bytes", tooLarge.Limit))
+		return
+	}
+	var wrongType *json.UnmarshalTypeError
+	if errors.As(err, &wrongType) { // its text names Go types
+		writeError(w, 400, "bad_request", "expected a JSON object; check the type of "+cmp.Or(wrongType.Field, "the body"))
 		return
 	}
 	writeError(w, 400, "bad_request", err.Error())

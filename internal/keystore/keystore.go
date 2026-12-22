@@ -41,6 +41,9 @@ var (
 // ValidName reports whether s is a valid key id or tenant.
 func ValidName(s string) bool { return nameRe.MatchString(s) }
 
+// ValidHash reports whether s has the form of a stored key hash.
+func ValidHash(s string) bool { return hashRe.MatchString(s) }
+
 // Load reads and validates the key file. Unknown fields, duplicate ids or
 // hashes, malformed hashes and extra YAML documents are errors.
 func Load(path string) (*Store, error) {
@@ -80,7 +83,7 @@ func Load(path string) (*Store, error) {
 			return nil, fmt.Errorf("keystore %s: keys[%d]: id must match %s", path, i, nameRe)
 		case !ValidName(k.Tenant):
 			return nil, fmt.Errorf("keystore %s: keys[%d] (%s): tenant must match %s", path, i, k.ID, nameRe)
-		case !hashRe.MatchString(k.Hash):
+		case !ValidHash(k.Hash):
 			return nil, fmt.Errorf("keystore %s: keys[%d] (%s): hash must be 64 lowercase hex chars", path, i, k.ID)
 		case ids[k.ID]:
 			return nil, fmt.Errorf("keystore %s: duplicate id %q", path, k.ID)

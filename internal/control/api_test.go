@@ -266,6 +266,7 @@ func TestLimits(t *testing.T) {
 		"JSON over 4 KiB":     {"POST", activate, `{"version":` + strings.Repeat(" ", 5000) + `1}`, 413, "body_too_large"},
 		"unknown JSON field":  {"POST", activate, `{"version":1,"force":true}`, 400, "bad_request"},
 		"two JSON values":     {"POST", activate, `{"version":1}{}`, 400, "bad_request"},
+		"JSON list":           {"POST", activate, `[1]`, 400, "bad_request"},
 		"not JSON":            {"POST", activate, "version: 1", 400, "bad_request"},
 		"long comment":        {"POST", versions + "?comment=" + strings.Repeat("c", 201), gatewayDoc(1), 400, "bad_request"},
 		"broken comment":      {"POST", versions + "?comment=%ff", gatewayDoc(1), 400, "bad_request"},
@@ -453,5 +454,146 @@ func TestRefusalDoesNotWaitForBody(t *testing.T) {
 			t.Errorf("%s: %s, close=%v, %v; want %s and Connection: close", name, resp.Status, resp.Close, err, tc.status)
 		}
 		_ = c.Close()
+	}
+}
+
+const keysPath = "/v1/keys"
+
+func TestCreateKey(t *testing.T) {
+	a := newAPI(t)
+	got := want(t, a.do(adminKey, "POST", keysPath, `{"id":"app","tenant":"acme"}`), 201, "")
+	key, _ := got["key"].(string)
+	if len(key) != 26 || got["id"] != "app" || got["tenant"] != "acme" || got["created_by"] != "alice" || got["revoked_at"] != nil {
+		t.Fatalf("created %v", got)
+	}
+	var hash, everything string
+	if err := a.store.pool.QueryRow(context.Background(),
+		"SELECT hash, (SELECT string_agg(k::text, '') FROM api_keys k) || (SELECT string_agg(l::text, '') FROM audit_log l) FROM api_keys").Scan(&hash, &everything); err != nil {
+		t.Fatal(err)
+	}
+	if hash != a.hasher.Sum(key) {
+		t.Error("the stored hash is not the one a gateway would look up")
+	}
+	if strings.Contains(everything, key) {
+		t.Error("the key itself is in the database")
+	}
+	if strings.Contains(a.logs.String(), key) || strings.Contains(a.logs.String(), hash) {
+		t.Error("the key or its hash is in the log")
+	}
+
+	rec := a.do(adminKey, "POST", keysPath, `{"id":"app","tenant":"other"}`)
+	if want(t, rec, 409, "exists"); strings.Contains(rec.Body.String(), `"key"`) {
+		t.Errorf("a refused request shows a key: %s", rec.Body)
+	}
+	// Every part of the key is random, not just the end.
+	again, _ := want(t, a.do(adminKey, "POST", keysPath, `{"id":"app2","tenant":"acme"}`), 201, "")["key"].(string)
+	for i := 0; i+6 <= len(key) && len(again) == len(key); i++ {
+		if key[i:i+6] == again[i:i+6] {
+			t.Errorf("two keys share characters %d to %d", i, i+6)
+		}
+	}
+}
+
+func TestImportKey(t *testing.T) {
+	a := newAPI(t)
+	hash := a.hasher.Sum("a key made with ivkey")
+	rec := a.do(adminKey, "POST", keysPath, `{"id":"old","tenant":"acme","hash":"`+hash+`"}`)
+	if got := want(t, rec, 201, ""); got["id"] != "old" || strings.Contains(rec.Body.String(), `"key"`) || strings.Contains(rec.Body.String(), hash) {
+		t.Errorf("imported: %s", rec.Body)
+	}
+	if n := count(t, a.store, "SELECT count(*) FROM api_keys WHERE hash = '"+hash+"'"); n != 1 {
+		t.Error("the hash was not stored as given")
+	}
+	rec = a.do(adminKey, "POST", keysPath, `{"id":"copy","tenant":"acme","hash":"`+hash+`"}`)
+	if want(t, rec, 409, "exists"); strings.Contains(rec.Body.String(), hash) {
+		t.Errorf("the answer repeats the hash: %s", rec.Body)
+	}
+	// An admin key must not also open the gateways.
+	want(t, a.do(adminKey, "POST", keysPath, `{"id":"admin-copy","tenant":"acme","hash":"`+a.hasher.Sum(viewerKey)+`"}`), 400, "bad_request")
+	// A broken import must fail, never fall back to making a new key.
+	for _, field := range []string{`"hash":""`, `"hash":null`, `"hash":"` + hash + `","hash":null`, `"hash":7`, `"HASH":null`} {
+		want(t, a.do(adminKey, "POST", keysPath, `{"id":"bad","tenant":"acme",`+field+`}`), 400, "bad_request")
+	}
+	// Someone pasting the key instead of its hash must not see it repeated.
+	for _, bad := range []string{"PLAINTEXTKEY", strings.ToUpper(hash), hash[1:], hash + "0"} {
+		rec := a.do(adminKey, "POST", keysPath, `{"id":"bad","tenant":"acme","hash":"`+bad+`"}`)
+		if want(t, rec, 400, "bad_request"); strings.Contains(rec.Body.String(), bad) {
+			t.Errorf("the answer repeats the value: %s", rec.Body)
+		}
+	}
+	if strings.Contains(a.logs.String(), hash) || strings.Contains(a.logs.String(), "PLAINTEXTKEY") {
+		t.Error("the hash or key is in the log")
+	}
+}
+
+func TestKeyNames(t *testing.T) {
+	a := newAPI(t)
+	for _, body := range []string{
+		`{}`, `{"id":"app"}`, `{"tenant":"acme"}`, `{"id":"a b","tenant":"acme"}`, `{"id":"app","tenant":"a/b"}`,
+		`{"id":"` + strings.Repeat("i", 65) + `","tenant":"acme"}`, `{"id":"app\n","tenant":"acme"}`,
+	} {
+		want(t, a.do(adminKey, "POST", keysPath, body), 400, "bad_request")
+	}
+	if n := seq(t, a.store); n != 0 {
+		t.Errorf("something was stored: seq = %d", n)
+	}
+}
+
+func TestListKeys(t *testing.T) {
+	a := newAPI(t)
+	if body := a.do(viewerKey, "GET", keysPath, "").Body.String(); !strings.Contains(body, `"keys":[]`) {
+		t.Errorf("empty list = %s", body)
+	}
+	for _, id := range []string{"c", "a", "b"} {
+		want(t, a.do(adminKey, "POST", keysPath, `{"id":"`+id+`","tenant":"acme"}`), 201, "")
+	}
+	list := func(query string) (ids string) {
+		rec := a.do(viewerKey, "GET", keysPath+query, "")
+		for _, k := range want(t, rec, 200, "")["keys"].([]any) {
+			ids += k.(map[string]any)["id"].(string)
+		}
+		if strings.Contains(rec.Body.String(), "hash") {
+			t.Errorf("the list shows hashes: %s", rec.Body)
+		}
+		return ids
+	}
+	if got := list("?limit=2") + "|" + list("?after=b"); got != "ab|c" {
+		t.Errorf("pages = %q, want ab|c", got)
+	}
+	want(t, a.do(viewerKey, "GET", keysPath+"?limit=0", ""), 400, "bad_request")
+	want(t, a.do(viewerKey, "GET", keysPath+"?after=%00", ""), 400, "bad_request")
+	want(t, a.do(viewerKey, "GET", keysPath+"?before=5", ""), 400, "bad_request") // these page by after
+}
+
+func TestRevokeKey(t *testing.T) {
+	a := newAPI(t)
+	want(t, a.do(adminKey, "POST", keysPath, `{"id":"app","tenant":"acme"}`), 201, "")
+	for range 2 {
+		if got := want(t, a.do(adminKey, "POST", keysPath+"/app/revoke", ""), 200, ""); got["id"] != "app" || got["revoked"] != true {
+			t.Errorf("revoked: %v", got)
+		}
+	}
+	want(t, a.do(adminKey, "POST", keysPath+"/PASTEDKEY/revoke", ""), 404, "not_found")
+	if strings.Contains(a.logs.String(), "PASTEDKEY") {
+		t.Error("a key pasted instead of its id is in the log")
+	}
+	if got := actions(t, a.store); len(got) != 2 || got[1] != "alice key.revoke app" {
+		t.Errorf("audit = %q, want one create and one revoke", got)
+	}
+	k := want(t, a.do(viewerKey, "GET", keysPath, ""), 200, "")["keys"].([]any)[0].(map[string]any)
+	if k["revoked_at"] == nil {
+		t.Errorf("list still shows the key as active: %v", k)
+	}
+	// A revoked id stays taken: reusing it would muddle the audit log.
+	want(t, a.do(adminKey, "POST", keysPath, `{"id":"app","tenant":"acme"}`), 409, "exists")
+}
+
+func TestTypeErrorsAreReadable(t *testing.T) {
+	a := newAPI(t)
+	for _, body := range []string{`[]`, `"x"`, `{"version":"7"}`} {
+		got := want(t, a.do(adminKey, "POST", "/v1/configs/gateway/activate", body), 400, "bad_request")
+		if detail := got["detail"].(string); strings.Contains(detail, "Go ") || strings.Contains(detail, "struct") {
+			t.Errorf("%s: detail shows Go internals: %s", body, detail)
+		}
 	}
 }

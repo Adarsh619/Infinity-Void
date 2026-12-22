@@ -84,11 +84,13 @@ This document specifies 4a in full. For 4b and 4c it fixes the decisions that 4a
    | `POST /v1/keys/{id}/revoke` | admin | 200, also when it is already revoked |
    | `GET /v1/audit?before=&limit=` | viewer | Audit entries |
 
+   - **An imported hash** must not belong to an active admin key: it would open the gateways too.
+   - **If the answer to `POST /v1/keys` is lost,** the key may exist without anyone holding it. Revoke that id and create the key under a new one.
 9. **Creating a version doesn't use it.** Upload, review, then activate. Rolling back is activating an older version. `expected` is `0` when nothing is active yet.
 10. **Documents are validated on upload** with `config.Parse` or `rls.Parse`, the gateway's own loaders. An invalid one gets 400 with the loader's message, cut to 1,000 bytes. As in the gateway's log, it never repeats `upstream` or `valkey_addr`, the two fields where a password could plausibly stand; other values are quoted to help find the mistake. In a `gateway` document, `api_keys_file` must be `keys.yaml` if it is set, because 4b delivers that file.
 11. **Limits:** config documents up to 128 KiB (hundreds of routes; the YAML library's duplicate check takes about 1 second at that size and minutes at 1 MiB), JSON bodies up to 4 KiB with unknown fields rejected, and comments up to 200 characters.
 12. **Errors** are JSON: `{"error":"<code>","detail":"<text>"}`. A database error is logged and returned as 503 `store_unavailable`, without its cause.
-13. **Request log:** one JSON line per request with method, path, status, duration and actor, except for health checks that succeed. Never the `Authorization` header, a body or a query string.
+13. **Request log:** one JSON line per request with method, path, status, duration and actor, except for health checks that succeed. Never the `Authorization` header, a body or a query string, and for `/v1/keys/{id}/revoke` the pattern instead of the path, in case someone pastes a key there.
 
 ### Process
 
