@@ -180,18 +180,18 @@ A **node** is one running `gateway` or `ratelimitd`. In 4b a node can take its c
     1. Ask the control plane, for up to 5 seconds.
     2. If that brings no usable snapshot, use the cached one, and log a WARN with its age.
     3. Without a usable cache, keep asking, and log why. No port is open until a config arrives.
-29. **Running:** the node polls again as soon as a poll ends.
+29. **Running:** the node polls again as soon as a poll ends, but starts at most one a second. Whatever a broken control plane or proxy answers, it can't make the node spin. Polls use HTTP/1.1: Go's HTTP/2 client would keep using a connection that a firewall has silently dropped.
     - After an error it waits 1 second, doubling up to 30, with random variation. The first success resets this.
     - A poll that takes longer than 35 seconds is an error.
     - Errors are logged at most once every 30 seconds, and the recovery is logged too.
 30. **Applying a snapshot** is all or nothing, like SIGHUP. If it doesn't load, the old one keeps running, and the next poll reports why. The node doesn't fetch the same broken snapshot again.
 31. **Settings that need a restart** (`listen`, `valkey_addr` and the others listed in Phases 2 and 3) keep their running values. The node logs and reports them.
-32. **The cache** is `snapshot-<kind>.json` in `-state-dir`, with mode 0600. It is replaced atomically, and only after the snapshot has been applied. If it can't be written, the node logs a WARN and keeps running.
+32. **The cache** is `snapshot-<kind>.json` in `-state-dir`, with mode 0600. It is replaced atomically, and only after the snapshot has been applied. If it can't be written, the node logs a WARN, keeps running, and tries again after later polls. Nodes must not share a `-state-dir`.
 33. **`pepper_check`** is `HMAC(pepper, "iv-pepper-check")`. A node with another pepper refuses the snapshot with an error that names `IV_KEY_PEPPER`. This applies to the cache too. Without the check, every API key would get 401 for no visible reason.
 34. **`api_keys_file`** in a config from the control plane only says that the gateway uses API keys; the keys come from the snapshot. No keys at all is valid: every key gets 401.
 35. **SIGHUP** does nothing in this mode except log that config comes from the control plane.
 36. **In file mode, a relative `api_keys_file`** is now looked up next to `gateway.yaml`, not in the working directory. The same document then works in both modes.
-37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`. Alert when that time is more than 5 minutes ago. Applying a snapshot also counts in `iv_config_reloads_total`.
+37. **Metrics:** `iv_control_polls_total{result}`, with `result` = `changed`, `unchanged` or `error`, and `iv_control_last_success_timestamp_seconds`, which is 0 if the control plane has never answered. Alert when that time is more than 5 minutes ago. Applying a snapshot also counts in `iv_config_reloads_total`.
 
 ## 4c decisions (detailed section to follow)
 

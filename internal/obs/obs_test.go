@@ -177,3 +177,37 @@ func TestRLSInstruments(t *testing.T) {
 	off.RLSDescriptor(ctx, "d", "p", "ok")
 	off.RLSDuration(ctx, "d", time.Millisecond)
 }
+
+func TestControlPoll(t *testing.T) {
+	m, r := newTest(t)
+	ctx := context.Background()
+	last := func() float64 {
+		t.Helper()
+		g, ok := collect(t, r)["iv_control_last_success_timestamp_seconds"].(metricdata.Gauge[float64])
+		if !ok || len(g.DataPoints) != 1 {
+			t.Fatalf("gauge = %+v", g)
+		}
+		return g.DataPoints[0].Value
+	}
+	m.ControlPoll(ctx, "error")
+	if v := last(); v != 0 {
+		t.Errorf("before the first success = %v, want 0, so that an alert on its age fires", v)
+	}
+	m.ControlPoll(ctx, "changed")
+	v := last()
+	if age := time.Since(time.Unix(int64(v), 0)); age < -time.Second || age > time.Minute {
+		t.Errorf("timestamp = %v", v)
+	}
+	m.ControlPoll(ctx, "error")
+	if last() != v {
+		t.Error("an error moved the timestamp")
+	}
+	m.ControlPoll(ctx, "unchanged")
+	data := collect(t, r)["iv_control_polls_total"]
+	for result, want := range map[string]int64{"changed": 1, "unchanged": 1, "error": 2} {
+		if got := sumFor(t, data, attribute.String("result", result)); got != want {
+			t.Errorf("%s = %d, want %d", result, got, want)
+		}
+	}
+	(*Metrics)(nil).ControlPoll(ctx, "error") // must not panic
+}

@@ -6,6 +6,7 @@ package obs
 import (
 	"context"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -41,6 +42,10 @@ type Metrics struct {
 	rlsDur         metric.Float64Histogram
 
 	controlRequests metric.Int64Counter
+
+	controlPolls   metric.Int64Counter
+	controlLast    metric.Float64Gauge
+	controlReached atomic.Bool
 }
 
 // NewMetrics creates the instruments on mp.
@@ -87,6 +92,14 @@ func NewMetrics(mp metric.MeterProvider) (*Metrics, error) {
 	}
 	if m.controlRequests, err = meter.Int64Counter("iv_control_requests_total",
 		metric.WithDescription("Admin API requests by route pattern and status code.")); err != nil {
+		return nil, err
+	}
+	if m.controlPolls, err = meter.Int64Counter("iv_control_polls_total",
+		metric.WithDescription("Polls of the control plane by result.")); err != nil {
+		return nil, err
+	}
+	if m.controlLast, err = meter.Float64Gauge("iv_control_last_success_timestamp_seconds", metric.WithUnit("s"),
+		metric.WithDescription("When the control plane last answered, as Unix time; 0 = not since the start.")); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -165,6 +178,21 @@ func (m *Metrics) ControlRequest(ctx context.Context, route string, code int) {
 		return
 	}
 	m.controlRequests.Add(ctx, 1, metric.WithAttributes(attribute.String("route", route), attribute.Int("code", code)))
+}
+
+// ControlPoll counts one poll of the control plane: result is changed,
+// unchanged or error. All but error also set the time of the last success.
+func (m *Metrics) ControlPoll(ctx context.Context, result string) {
+	if m == nil {
+		return
+	}
+	m.controlPolls.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	if result != "error" {
+		m.controlReached.Store(true)
+		m.controlLast.Record(ctx, float64(time.Now().Unix()))
+	} else if !m.controlReached.Load() {
+		m.controlLast.Record(ctx, 0) // a missing series would never trigger an alert
+	}
 }
 
 // Reload counts a config reload attempt.
