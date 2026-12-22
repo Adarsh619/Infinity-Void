@@ -121,3 +121,33 @@ func TestLocalInvalidPolicy(t *testing.T) {
 }
 
 var _ limiter.Limiter = (*Local)(nil) // compile-time interface check
+
+func TestSweepEvery(t *testing.T) {
+	l := New(nil)
+	p := limiter.Policy{Name: "p", Rate: 1000, Period: time.Second, Burst: 1} // full again after 1ms
+	if _, err := l.Allow(context.Background(), "k", p, 1); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { l.SweepEvery(ctx, 5*time.Millisecond); close(done) }()
+	keys := func() (n int) {
+		for i := range l.shards {
+			l.shards[i].mu.Lock()
+			n += len(l.shards[i].tats)
+			l.shards[i].mu.Unlock()
+		}
+		return n
+	}
+	for deadline := time.Now().Add(2 * time.Second); keys() > 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("idle key was never swept")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SweepEvery did not stop with its context")
+	}
+}

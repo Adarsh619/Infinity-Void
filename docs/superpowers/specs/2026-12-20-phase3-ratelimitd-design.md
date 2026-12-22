@@ -155,7 +155,7 @@ domains:
     - **Services:** `RateLimitService` and `grpc.health.v1.Health`, reporting SERVING; liveness only. No reflection.
     - **Metrics:** `metrics_listen` serves `/metrics` and `/healthz`.
     - **SIGHUP:** reloads `ratelimitd.yaml`. The new config is swapped in atomically and only when it is fully valid; limiter state is kept.
-    - **Shutdown:** SIGINT or SIGTERM runs `GracefulStop`, bounded at 10 s, then `Stop`. A second signal exits at once, and a drain timeout still exits 0.
+    - **Shutdown:** SIGINT or SIGTERM runs `GracefulStop`, bounded at 10 s, then `Stop`. A second signal exits at once, and a drain timeout still exits 0. New connections get 3 s to finish their handshake, because gRPC's stop waits for unfinished ones (120 s by default). An open health `Watch` stream uses the full 10 s.
 18. **Metrics:** label values come from config only, so cardinality stays bounded.
     - `iv_rls_requests_total{domain, code}`. A domain not in the config is labelled `unknown`; `code` is `ok`, `over_limit`, `invalid`, `canceled` or `error` (the `Unavailable` case).
     - `iv_rls_descriptors_total{domain, policy, outcome}`. `outcome` is `ok`, `over_limit`, `shadow_over_limit`, `fail_open` or `no_match`; `policy` is `none` for `no_match`.

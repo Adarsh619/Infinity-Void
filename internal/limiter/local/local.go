@@ -92,3 +92,18 @@ func (l *Local) shardFor(k string) *shard {
 	_, _ = h.Write([]byte(k))
 	return &l.shards[h.Sum32()%shardCount]
 }
+
+// SweepEvery runs Sweep at each interval until ctx ends. Without it, every
+// key ever seen stays in memory.
+func (l *Local) SweepEvery(ctx context.Context, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			l.Sweep()
+		}
+	}
+}

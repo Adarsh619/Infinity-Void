@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 )
@@ -15,7 +16,17 @@ import (
 // EnvVar is the environment variable holding the pepper.
 const EnvVar = "IV_KEY_PEPPER"
 
+// DevPepper is the DEV-ONLY default in deploy/compose/docker-compose.yml.
+const DevPepper = "dev-only-pepper-change-me-0123456789"
+
 const minPepperLen = 32
+
+// WarnDevPepper logs, without the value, when the DEV-ONLY pepper is in use.
+func WarnDevPepper(log *slog.Logger, pepper string) {
+	if pepper == DevPepper {
+		log.Warn(EnvVar + " is the DEV-ONLY default; set a real secret (openssl rand -hex 32) outside local dev")
+	}
+}
 
 // Hasher computes hex(HMAC-SHA-256(pepper, s)). Safe for concurrent use.
 type Hasher struct {
