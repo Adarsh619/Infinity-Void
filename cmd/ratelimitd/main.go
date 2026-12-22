@@ -1,0 +1,162 @@
+// Command ratelimitd serves Envoy's rate-limit protocol (rls.proto v3) on the
+// Infinity Void limiter engine.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	rlsv3 "github.com/envoyproxy/go-control-plane/envoy/service/ratelimit/v3"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	promexp "go.opentelemetry.io/otel/exporters/prometheus"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/keepalive"
+
+	"github.com/Adarsh619/infinity-void/internal/keyhash"
+	"github.com/Adarsh619/infinity-void/internal/limiter"
+	"github.com/Adarsh619/infinity-void/internal/limiter/local"
+	"github.com/Adarsh619/infinity-void/internal/limiter/valkey"
+	"github.com/Adarsh619/infinity-void/internal/obs"
+	"github.com/Adarsh619/infinity-void/internal/rls"
+)
+
+// drainTimeout bounds graceful shutdown; Compose's stop_grace_period (15s) is longer.
+const drainTimeout = 10 * time.Second
+
+func main() {
+	cfgPath := flag.String("config", "/etc/infinity-void/ratelimitd.yaml", "path to ratelimitd.yaml")
+	flag.Parse()
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, stop, *cfgPath, log); err != nil {
+		log.Error("ratelimitd stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+// run serves until ctx ends; stop restores default signal handling so a
+// second Ctrl-C / SIGTERM during the drain exits at once.
+func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) error {
+	// Before any slow startup work: an unhandled SIGHUP would end the process.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	hasher, err := keyhash.FromEnv()
+	if err != nil {
+		return err
+	}
+	keyhash.WarnDevPepper(log, os.Getenv(keyhash.EnvVar))
+
+	exporter, err := promexp.New()
+	if err != nil {
+		return err
+	}
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter))
+	defer func() { _ = mp.Shutdown(context.Background()) }()
+	metrics, err := obs.NewMetrics(mp)
+	if err != nil {
+		return err
+	}
+
+	holder, err := rls.NewHolder(cfgPath, metrics, log)
+	if err != nil {
+		return err
+	}
+	cfg := holder.Current() // for the restart-only settings
+
+	client := valkey.NewClient(cfg.ValkeyAddr)
+	defer func() { _ = client.Close() }() // runs after the drain: in-flight calls still reach Valkey
+
+	// shortcut: the local stage reuses the descriptor policy, so it only denies once a
+	// key has spent its whole burst on this node; add a separate local policy in Phase 6.
+	loc := local.New(nil)
+	lim := &limiter.Tiered{
+		Local:        loc,
+		Global:       valkey.New(client, cfg.StoreTimeout),
+		OnStoreError: func(error) { metrics.StoreError(context.Background()) },
+	}
+
+	srv := grpc.NewServer(
+		grpc.MaxRecvMsgSize(rls.MaxRequestBytes),
+		// Stop waits for unfinished handshakes, 120s by default: a silent
+		// connection would hold shutdown past Compose's 15s kill.
+		grpc.ConnectionTimeout(3*time.Second),
+		// The default disconnects clients that ping more than every 5 minutes, as Envoy may.
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
+	)
+	rlsv3.RegisterRateLimitServiceServer(srv, rls.NewService(holder.Current, lim, hasher, metrics))
+	hs := health.NewServer() // liveness only: SERVING until shutdown, whatever Valkey's state
+	healthpb.RegisterHealthServer(srv, hs)
+
+	ln, err := net.Listen("tcp", cfg.GRPCListen)
+	if err != nil {
+		return err
+	}
+	errc := make(chan error, 2)
+	go func() { errc <- srv.Serve(ln) }()
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	web := &http.Server{
+		Addr: cfg.MetricsListen, Handler: mux,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second,
+	}
+	if cfg.MetricsListen != "" {
+		go func() { errc <- web.ListenAndServe() }()
+	}
+
+	go loc.SweepEvery(ctx, 30*time.Second)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hup:
+				_, _ = holder.Reload() // logs and counts the result itself
+			}
+		}
+	}()
+	log.Info("ratelimitd listening", "grpc", cfg.GRPCListen, "metrics", cfg.MetricsListen, "domains", len(cfg.Domains), "valkey", cfg.ValkeyAddr)
+
+	var serveErr error
+	select {
+	case serveErr = <-errc: // one listener failed: still drain the other
+	case <-ctx.Done():
+	}
+	stop()
+	log.Info("shutting down", "drain", drainTimeout.String())
+	hs.Shutdown() // health checks now say NOT_SERVING
+	stopGRPC(srv, drainTimeout, log)
+	return errors.Join(serveErr, web.Close()) // metrics stay up through the drain
+}
+
+// stopGRPC lets in-flight calls finish within timeout, then cuts the rest off.
+func stopGRPC(srv *grpc.Server, timeout time.Duration, log *slog.Logger) {
+	done := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		log.Warn("drain timeout: closing remaining connections", "after", timeout.String())
+		srv.Stop() // don't wait for done: it blocks until stuck handlers return
+	}
+}

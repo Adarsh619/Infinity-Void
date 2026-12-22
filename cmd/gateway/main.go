@@ -43,9 +43,6 @@ func main() {
 	}
 }
 
-// devPepper is the DEV-ONLY default pepper in deploy/compose/docker-compose.yml.
-const devPepper = "dev-only-pepper-change-me-0123456789"
-
 // drainTimeout bounds graceful shutdown; Compose's stop_grace_period (15s) is longer.
 const drainTimeout = 10 * time.Second
 
@@ -67,7 +64,7 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	if err != nil {
 		return err
 	}
-	warnDevPepper(log, os.Getenv("IV_KEY_PEPPER"))
+	keyhash.WarnDevPepper(log, os.Getenv(keyhash.EnvVar))
 
 	exporter, err := promexp.New()
 	if err != nil {
@@ -101,8 +98,8 @@ func run(ctx context.Context, stop func(), cfgPath string, log *slog.Logger) err
 	if err != nil {
 		return err
 	}
-	go sweep(ctx, loc)
-	go sweep(ctx, pre) // without this every client IP would stay in memory forever
+	go loc.SweepEvery(ctx, 30*time.Second)
+	go pre.SweepEvery(ctx, 30*time.Second) // without this every client IP would stay in memory forever
 	go reloadOnSIGHUP(ctx, hup, gw, log)
 
 	var handler http.Handler = gw
@@ -161,13 +158,6 @@ func shutdown(servers []*http.Server, timeout time.Duration, log *slog.Logger) e
 	return errors.Join(errs...)
 }
 
-// warnDevPepper logs (without the value) when the DEV-ONLY default pepper is in use.
-func warnDevPepper(log *slog.Logger, pepper string) {
-	if pepper == devPepper {
-		log.Warn("IV_KEY_PEPPER is the DEV-ONLY default; set a real secret (openssl rand -hex 32) outside local dev")
-	}
-}
-
 func newServer(addr string, h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
@@ -190,20 +180,6 @@ func reloadOnSIGHUP(ctx context.Context, hup <-chan os.Signal, gw *app.App, log 
 		case <-hup:
 			log.Info("SIGHUP: reloading config")
 			_, _ = gw.Reload()
-		}
-	}
-}
-
-// sweep drops idle local buckets every 30s until ctx ends.
-func sweep(ctx context.Context, l *local.Local) {
-	t := time.NewTicker(30 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			l.Sweep()
 		}
 	}
 }

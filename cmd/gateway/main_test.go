@@ -58,16 +58,3 @@ func TestShutdownDrainTimeout(t *testing.T) {
 		t.Fatalf("took %v, log %q", time.Since(begin), buf.String())
 	}
 }
-
-func TestWarnDevPepper(t *testing.T) {
-	var buf bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&buf, nil))
-	warnDevPepper(log, "a-real-pepper-0123456789abcdef0123456789")
-	if buf.Len() != 0 {
-		t.Fatalf("warned for a real pepper: %q", buf.String())
-	}
-	warnDevPepper(log, devPepper)
-	if !strings.Contains(buf.String(), `"level":"WARN"`) || strings.Contains(buf.String(), devPepper) {
-		t.Fatalf("log = %q, want a WARN that does not print the pepper", buf.String())
-	}
-}

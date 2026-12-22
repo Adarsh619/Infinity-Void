@@ -1,6 +1,8 @@
 package keyhash
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -82,5 +84,18 @@ func TestFromEnvRejectsWhitespace(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "IV_KEY_PEPPER") || strings.Contains(err.Error(), string(pepper)) {
 			t.Errorf("pepper %q: err = %v, want whitespace error naming the variable without its value", v, err)
 		}
+	}
+}
+
+func TestWarnDevPepper(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	WarnDevPepper(log, "a-real-pepper-0123456789abcdef0123456789")
+	if buf.Len() != 0 {
+		t.Fatalf("warned for a real pepper: %q", buf.String())
+	}
+	WarnDevPepper(log, DevPepper)
+	if !strings.Contains(buf.String(), `"level":"WARN"`) || strings.Contains(buf.String(), DevPepper) {
+		t.Fatalf("log = %q, want a WARN that does not print the pepper", buf.String())
 	}
 }
