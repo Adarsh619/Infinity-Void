@@ -38,8 +38,8 @@ func TestLoadSample(t *testing.T) {
 	if c.Routes[1].Key != "api_key" || c.Routes[1].Policy.Period != time.Minute {
 		t.Fatalf("route 1 = %+v", c.Routes[1])
 	}
-	if c.APIKeysFile != "/etc/infinity-void/keys.yaml" {
-		t.Fatalf("APIKeysFile = %q", c.APIKeysFile)
+	if c.KeysFile != "/etc/infinity-void/keys.yaml" {
+		t.Fatalf("KeysFile = %q", c.KeysFile)
 	}
 	if pa := c.Preauth; pa == nil || pa.Name != "preauth-ip" || pa.Rate != 50 || pa.Period != time.Second || pa.Burst != 100 {
 		t.Fatalf("Preauth = %+v", pa)
@@ -137,8 +137,8 @@ func TestLoadAuthKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.APIKeysFile != "/etc/infinity-void/keys.yaml" {
-		t.Fatalf("APIKeysFile = %q", c.APIKeysFile)
+	if c.KeysFile != "/etc/infinity-void/keys.yaml" {
+		t.Fatalf("KeysFile = %q", c.KeysFile)
 	}
 	if c.Routes[0].Key != "api_key" || c.Routes[1].Key != "tenant" {
 		t.Fatalf("keys = %q, %q", c.Routes[0].Key, c.Routes[1].Key)
@@ -154,8 +154,8 @@ func TestLoadPreauthOptional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Preauth != nil || c.APIKeysFile != "" {
-		t.Fatalf("Preauth=%+v APIKeysFile=%q, want unset", c.Preauth, c.APIKeysFile)
+	if c.Preauth != nil || c.KeysFile != "" {
+		t.Fatalf("Preauth=%+v KeysFile=%q, want unset", c.Preauth, c.KeysFile)
 	}
 }
 
@@ -305,5 +305,22 @@ func TestRejectsReservedPrefix(t *testing.T) {
 	_, err := Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "name: p,", "name: rls.x,", 1)))
 	if err == nil || !strings.Contains(err.Error(), "rls.") {
 		t.Fatalf("err = %v, want reserved rls. prefix rejected", err)
+	}
+}
+
+// These errors are logged, so they must not repeat a password from the file.
+func TestLoadErrorsOmitCredentials(t *testing.T) {
+	const secret = "hunter2"
+	for _, addr := range []string{"redis://:hunter2@v:6379", "bob:hunter2@v:6379", "hunter2@v:6379"} {
+		_, err := Load(write(t, "valkey_addr: '"+addr+"'\nroutes:\n"+validRoute))
+		if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "valkey_addr") {
+			t.Errorf("valkey_addr: err = %v", err)
+		}
+	}
+	for _, up := range []string{"http://bob:hunter2@up:80", "http://up:80/?token=hunter2", "http://bob:hunter2@up:bad"} {
+		_, err := Load(write(t, "valkey_addr: v:6379\nroutes:\n"+strings.Replace(validRoute, "http://up:80", "'"+up+"'", 1)))
+		if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "routes[0] (/api): upstream") {
+			t.Errorf("upstream: err = %v", err)
+		}
 	}
 }

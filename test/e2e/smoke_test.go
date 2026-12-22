@@ -63,7 +63,7 @@ func TestPartnerNeedsKey(t *testing.T) {
 	}
 }
 
-// devKey is the DEV-ONLY key in deploy/compose/keys.yaml, minted with the
+// devKey is the DEV-ONLY key in deploy/compose/keys.dev.yaml, minted with the
 // compose default pepper. It grants nothing outside the local stack.
 const devKey = "O5HHR6QAIPMS4WIT3QT533IHV5"
 

@@ -61,6 +61,8 @@ Config is loaded by `internal/config`:
 
 - `gateway.yaml` is decoded strictly (unknown keys are errors) into config-only structs, so the limiter package carries no YAML tags.
 - Policy names must be unique: the name is the bucket namespace. `Policy.Validate` allows only `[A-Za-z0-9_.-]{1,64}` and rejects policies whose span overflows or whose rate truncates by more than 1%.
+- Real keys and peppers live only in files Git ignores: `deploy/compose/keys.yaml` (selected with `IV_KEYS_FILE`) and `deploy/compose/.env`. `keys.dev.yaml` is the public DEV-ONLY sample that Compose uses by default.
+- Errors and logs never repeat a value that could hold a credential (`upstream`, `valkey_addr`, anything in `keys.yaml`): they say where the problem is instead.
 - One YAML document only. An explicit `store_timeout` must be > 0.
 - `path_prefix` must be a clean absolute path; one trailing slash is trimmed (`/api/` matches as `/api`).
 - `listen` and `metrics_listen` must be `host:port` and must not share a port.

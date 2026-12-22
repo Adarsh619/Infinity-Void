@@ -11,6 +11,15 @@
 *.out
 coverage.*
 
+# Secrets and key files. Only the DEV-ONLY sample is tracked.
+keys.yaml
+keys.*.yaml
+!keys.dev.yaml
+*.pem
+*.key
+*.p12
+secrets/
+
 # Local env and editor
 .env
 .env.*

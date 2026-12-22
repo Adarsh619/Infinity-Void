@@ -25,7 +25,7 @@ type Config struct {
 	ValkeyAddr     string
 	StoreTimeout   time.Duration
 	TrustedProxies []string // CIDRs whose X-Forwarded-For is trusted
-	APIKeysFile    string   // hashed API keys; required by api_key/tenant routes
+	KeysFile       string   // hashed API keys; required by api_key/tenant routes
 	// Preauth, if set, is a local-only per-IP limit applied before routing
 	// and authentication (FailOpen is irrelevant: it never touches the store).
 	Preauth   *limiter.Policy
@@ -62,7 +62,7 @@ type fileConfig struct {
 	AccessLog        *bool          `yaml:"access_log"` // nil = default true
 	MetricsListen    string         `yaml:"metrics_listen"`
 	RateLimitHeaders string         `yaml:"rate_limit_headers"`
-	APIKeysFile      string         `yaml:"api_keys_file"`
+	KeysFile         string         `yaml:"api_keys_file"`
 	Preauth          *filePolicy    `yaml:"preauth"`
 	Routes           []fileRoute    `yaml:"routes"`
 }
@@ -104,7 +104,7 @@ func Load(path string) (*Config, error) {
 		ValkeyAddr:       f.ValkeyAddr,
 		StoreTimeout:     defaultStoreTimeout,
 		TrustedProxies:   f.TrustedProxies,
-		APIKeysFile:      f.APIKeysFile,
+		KeysFile:         f.KeysFile,
 		AccessLog:        f.AccessLog == nil || *f.AccessLog,
 		MetricsListen:    f.MetricsListen,
 		RateLimitHeaders: f.RateLimitHeaders,
@@ -151,6 +151,10 @@ func Load(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if c.ValkeyAddr == "" {
 		return errors.New("valkey_addr is required")
+	}
+	if _, _, err := net.SplitHostPort(c.ValkeyAddr); err != nil || strings.ContainsAny(c.ValkeyAddr, "@/") {
+		// Not quoted: it may hold a password, and errors are logged.
+		return errors.New("valkey_addr must be host:port (e.g. \"valkey:6379\"), with no scheme or credentials")
 	}
 	switch c.RateLimitHeaders {
 	case "legacy", "ietf", "both", "none":
@@ -206,12 +210,13 @@ func (c *Config) validate() error {
 		u, err := url.Parse(r.Upstream)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 			u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			return fmt.Errorf("routes[%d]: upstream %q must be an http(s) URL with a host and no credentials, query or fragment", i, r.Upstream)
+			// Not quoted: it may hold a password, and errors are logged.
+			return fmt.Errorf("routes[%d] (%s): upstream must be an http(s) URL with a host and no credentials, query or fragment", i, r.PathPrefix)
 		}
 		switch name, isHeader := strings.CutPrefix(r.Key, "header:"); {
 		case r.Key == "ip", isHeader && isToken(name):
 		case r.Key == "api_key", r.Key == "tenant":
-			if c.APIKeysFile == "" {
+			if c.KeysFile == "" {
 				return fmt.Errorf("routes[%d]: key %q requires api_keys_file", i, r.Key)
 			}
 		default:

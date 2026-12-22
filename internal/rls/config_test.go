@@ -202,3 +202,13 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+// The error is logged, so it must not repeat a password from the file.
+func TestValkeyAddrErrorOmitsCredentials(t *testing.T) {
+	for _, addr := range []string{"redis://:hunter2@v:6379", "bob:hunter2@v:6379", "hunter2@v:6379"} {
+		_, err := Load(write(t, strings.Replace(descriptors("{key: k, "+limit+"}"), "v:6379", "'"+addr+"'", 1)))
+		if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "valkey_addr") {
+			t.Errorf("err = %v", err)
+		}
+	}
+}

@@ -35,6 +35,7 @@ type fileKey struct {
 var (
 	nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	hashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	lineRe = regexp.MustCompile(`line \d+`)
 )
 
 // ValidName reports whether s is a valid key id or tenant.
@@ -56,7 +57,13 @@ func Load(path string) (*Store, error) {
 		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("keystore %s: no keys (file is empty)", path)
 		}
-		return nil, fmt.Errorf("keystore %s: %w", path, err)
+		// YAML errors quote the file, which may hold a misplaced plaintext key,
+		// and this error is logged: keep only the line number.
+		at := lineRe.FindString(err.Error())
+		if at == "" {
+			at = "unknown line"
+		}
+		return nil, fmt.Errorf("keystore %s: invalid YAML or field at %s (details withheld: they can contain keys); each entry takes id, tenant, hash and revoked", path, at)
 	}
 	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("keystore %s: only one YAML document allowed", path)
