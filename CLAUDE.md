@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Helm, images, secret manager; next, needs its spec section and plan). The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Kubernetes; in progress, plan `docs/superpowers/plans/2026-12-23-phase4c-kubernetes.md`). In 4c, the health listener, renewed certificates, Valkey login, and the image and release workflow are done; the Helm chart, the `kind` tests and the guide are left. The owner pushes release tags; nothing is published without them. The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
@@ -105,8 +105,7 @@ Shadow mode (`shadow: true` in `gateway.yaml`, `shadow_mode: true` in `ratelimit
 
 The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway and `ratelimitd` run from files unless they get `-control-url`.
 
-- **`cmd/ivcontrol`:** settings are flags, secrets are `IV_DATABASE_URL` (or `PGPASSWORD`) and `IV_KEY_PEPPER`. `checkListen` refuses any non-loopback address without TLS or `-allow-plaintext`. SIGHUP reloads only the admin key file, all or nothing. The 10s drain plus `Store.Close`'s 2s limit must stay under Compose's 15s.
-
+- **`cmd/ivcontrol`:** settings are flags, secrets are `IV_DATABASE_URL` (or `PGPASSWORD`) and `IV_KEY_PEPPER`. `checkListen` refuses any non-loopback address without TLS or `-allow-plaintext`. SIGHUP reloads only the admin key file, all or nothing. A renewed TLS certificate is picked up within a minute (`cert.go`); it reads the files outside the lock, so that slow storage can't block every handshake. The 10s drain plus `Store.Close`'s 2s limit must stay under Compose's 15s.
 - **`store.go`:** all changes go through `write`: one transaction that increments `state.seq` first (which locks the row, so writes are ordered), makes the change and adds its audit row. Return `errNoChange` when there is nothing to record.
 - **Errors:** `mapErr` turns Postgres errors a caller can act on into `ErrNotFound`, `ErrExists` and `ErrInvalid`. Never return Postgres's detail text or the database URL: they can hold a key hash or a password.
 - **History is append-only:** triggers protect `audit_log` and `configs`. Change the schema only by adding a numbered file to `migrations/`; never edit one that has been merged.
@@ -114,9 +113,16 @@ The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway
 - **`nodes.go`:** the long poll. A snapshot is built once per `state.seq` and kind and shared by all waiting nodes; never build one per node. A `node` key may do nothing but poll, and a `viewer` may not poll, because snapshots contain key hashes.
 - **`internal/node`:** `wire.go` has the types both sides share; a new `Snapshot` field needs `omitempty`, or mixed `ivcontrol` versions disagree on ETags. `Syncer` is the client loop: at most one poll a second, HTTP/1.1 only (Go's HTTP/2 client keeps using a connection that a firewall dropped), and a cache in `-state-dir`. Its time-dependent tests use `synctest`.
 - **In the programs:** `app.Apply` and `rls.Holder.Apply` are `Reload` for a config that is already loaded. `internal/node/nodetest` is the fake control plane for tests of whole processes.
+- **`-health-listen`** (`internal/health`, off by default, for the gateway and `ratelimitd`): `/healthz` and `/readyz` on a port that is open before the first config arrives. Bind every listener before calling `Ready`, and call `NotReady` before the drain. `/readyz` ignores Valkey's state on purpose.
 - **Ports in process tests** come from `internal/testport`, never from `:0` and closing it: the OS may hand that port out again.
 - **Config is stored as whole YAML documents,** validated with the gateway's own loaders, not as tables of routes and limits.
 
 Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
+
+Releases (`.github/workflows/release.yml`, steps in `docs/05-pipelines.md`): a `v*` tag publishes the image and the chart to GHCR.
+
+- `check-release.sh` refuses a tag that isn't on `main` or doesn't equal `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml`. It also needs exactly one line `  digest: ""` in the chart's `values.yaml`, which the workflow fills in.
+- `check-unpublished.sh` keeps a version from being overwritten. It must send the `Accept` header: without it GHCR answers 404 for versions that exist. Tests for both scripts: `bash .github/scripts/<name>_test.sh`.
+- Pin every action by commit and every image by digest. Only the `publish` job may write; the image scan in `ci.yml` gets no secrets and no Docker socket.
 
 Execution ledgers for plans live in `.superpowers/` (gitignored). They record rulings and deferred minor issues that later plans pick up.

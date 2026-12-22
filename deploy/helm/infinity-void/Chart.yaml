@@ -1,0 +1,13 @@
+apiVersion: v2
+name: infinity-void
+description: Distributed rate limiter and API gateway, with an optional Envoy rate-limit service and a control plane
+type: application
+# Both must equal the release tag without its "v" (.github/scripts/check-release.sh).
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/Adarsh619/Infinity-Void
+sources:
+  - https://github.com/Adarsh619/Infinity-Void
+annotations:
+  artifacthub.io/license: Apache-2.0

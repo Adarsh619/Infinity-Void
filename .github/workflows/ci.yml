@@ -18,8 +18,10 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - run: go vet ./...
+      - run: go vet -tags=integration,e2e,e2econtrol ./... # compiles the e2e tests, which CI doesn't run
       - run: go test -race -cover ./...
+      - run: bash .github/scripts/check-release_test.sh
+      - run: bash .github/scripts/check-unpublished_test.sh
 
   lint:
     runs-on: ubuntu-latest
@@ -95,3 +97,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: test "${{ needs.fuzz.result }}" = success
+
+  # Only read access and no secrets: the scanner must not be able to publish anything.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --platform linux/amd64 -t infinity-void:ci .
+      # Trivy gets the image as a file, not the Docker socket. Pinned by digest because the tags of
+      # Trivy and trivy-action were taken over in March 2026 (GHSA-69fq-xp46-6x23).
+      - name: scan
+        run: |
+          docker save infinity-void:ci -o "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" \
+            ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --input /image.tar --no-progress --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - run: docker build --platform linux/arm64 .
