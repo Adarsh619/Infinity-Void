@@ -74,20 +74,22 @@ domains:
 5. **Strict decoding**, like `gateway.yaml`:
    - Unknown keys are errors. That includes the envoyproxy/ratelimit fields we don't support, which get a clear error rather than being ignored.
    - Only one YAML document is allowed.
+   - Null values are errors. A blank `value:` would silently match anything, and a blank `rate_limit:` would silently drop the limit.
    - `domains` must not be empty, and domain names must be unique.
 6. **Each descriptor node:**
    - `key` is required.
    - `value` is optional; when absent, the node matches any value for the key.
    - `domain`, `key` and `value` must match `^[A-Za-z0-9_.:/-]{1,128}$` and contain no `*`.
    - Siblings must not repeat the same `(key, value)` pair.
-   - A node without `rate_limit` exists only to hold children.
+   - A node without `rate_limit` exists only to hold children, so it must have some.
+   - `shadow_mode` needs an enforceable `rate_limit` on the same node.
    - `rate_limit` fields:
      - `unit`: one of `second`, `minute`, `hour`, `day`.
      - `requests_per_unit`: at least 1.
      - `burst`: optional; defaults to `requests_per_unit`.
      - `fail_open`: optional; defaults to `true`.
      - `name`: optional.
-     - `unlimited: true`: mutually exclusive with the numeric fields. The node matches but never limits.
+     - `unlimited: true`: mutually exclusive with every other `rate_limit` field. The node matches but never limits.
    - Every limiting node becomes a `limiter.Policy`: Rate is `requests_per_unit`, Period is one `unit`, and Burst and FailOpen come from the config. It must pass `Policy.Validate`.
 7. **Policy names** are bucket namespaces in a Valkey instance shared with the gateway:
    - **Form:** every `ratelimitd` policy is named `rls.` plus either the `name` or a generated name, `<domain>.<key>[_<value>]` per level joined by `.`. In a generated name, any character outside `[A-Za-z0-9_.-]` (such as `/` or `:`) becomes `_`.
