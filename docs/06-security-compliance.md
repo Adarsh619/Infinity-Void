@@ -37,6 +37,10 @@ These are known and documented rather than fixed:
 | `IV_VALKEY_USERNAME` / `IV_VALKEY_PASSWORD` | Login to Valkey. Whoever has it can reset or fill any bucket. | Environment of the gateway and `ratelimitd`. The password is never logged; Valkey names the user when it lacks a permission. Not needed for a Valkey without a password. | Add a second password to the Valkey user, restart the programs with it, then remove the old one. |
 | `IV_DATABASE_URL` / `PGPASSWORD` | Postgres access for `ivcontrol`. Its role owns the tables, so whoever holds it could remove the audit log's protection. | Environment of `ivcontrol`; never logged. Compose has a **dev-only** default (`IV_POSTGRES_PASSWORD`). | Change the role's password in Postgres, then restart `ivcontrol`. |
 
+### In Kubernetes
+
+The chart takes only the names of existing Secrets, and each program gets only the keys it needs ([list](08-kubernetes.md#secrets)). A changed Secret reaches a program only after a restart, except a renewed certificate of `ivcontrol` ([details](08-kubernetes.md#change-something)).
+
 ### Valkey
 
 - **TLS:** set `IV_VALKEY_TLS=true` if Valkey is on another machine. The certificate is checked against the host name in `valkey_addr`. For a private authority on Linux, point `SSL_CERT_FILE` at its certificate.

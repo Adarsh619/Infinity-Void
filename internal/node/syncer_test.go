@@ -3,7 +3,6 @@ package node
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -520,7 +519,8 @@ func TestSyncerLeavesDeadConnection(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(srv.Certificate())
-	s.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: pool}
+	// Only the roots: replacing the whole config once hid that it offered HTTP/2.
+	s.client.Transport.(*http.Transport).TLSClientConfig.RootCAs = pool
 	poll := func(d time.Duration) error {
 		ctx, cancel := context.WithTimeout(t.Context(), d)
 		defer cancel()

@@ -1,0 +1,77 @@
+{{- /* One pod each, no persistent storage. The images' own user is 999. */ -}}
+{{- if .Values.trial.enabled -}}
+{{- if .Values.secrets.valkey }}{{ fail "trial.enabled: the trial Valkey has no password; leave secrets.valkey empty" }}{{ end -}}
+{{- if .Values.valkey.tls }}{{ fail "trial.enabled: the trial Valkey has no TLS; leave valkey.tls off" }}{{ end -}}
+{{- $valkey := dict "root" $ "component" "valkey" -}}
+{{- $postgres := dict "root" $ "component" "postgres" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "iv.metadata" $valkey | nindent 2 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "iv.selector" $valkey | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iv.selector" $valkey | nindent 8 }}
+    spec:
+      {{- include "iv.podSecurity" 999 | nindent 6 }}
+      containers:
+        - name: valkey
+          image: {{ .Values.trial.valkey.image }}
+          args: [valkey-server, --save, "", --appendonly, "no"]
+          securityContext:
+            {{- include "iv.containerSecurity" $ | nindent 12 }}
+          ports:
+            - {name: valkey, containerPort: 6379}
+          readinessProbe:
+            tcpSocket: {port: valkey}
+            periodSeconds: 2
+---
+{{ include "iv.service" (merge (dict "port" 6379 "target" "valkey") $valkey) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "iv.metadata" $postgres | nindent 2 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "iv.selector" $postgres | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iv.selector" $postgres | nindent 8 }}
+    spec:
+      {{- include "iv.podSecurity" 999 | nindent 6 }}
+      containers:
+        - name: postgres
+          image: {{ .Values.trial.postgres.image }}
+          securityContext:
+            {{- include "iv.containerSecurity" $ | nindent 12 }}
+          env:
+            - {name: POSTGRES_USER, value: ivcontrol}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "iv.secret" (dict "root" $ "setting" "database") }}, key: POSTGRES_PASSWORD}}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          readinessProbe: # over TCP: the temporary server that sets up the database has no TCP port
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, ivcontrol]}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+---
+{{ include "iv.service" (merge (dict "port" 5432 "target" "postgres") $postgres) }}
+{{- end }}

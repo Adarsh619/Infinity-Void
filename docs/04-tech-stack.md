@@ -15,7 +15,9 @@ Previous: [03 · Algorithms](03-algorithms.md) · [Index](README.md) · Next: [0
 | Config file | YAML (`gopkg.in/yaml.v3`) | Human-edited local config in Phases 1–3. |
 | Observability | OpenTelemetry SDK, then Collector, Prometheus, Grafana, Tempo | OTel graduated in CNCF (May 2026); one SDK covers metrics and traces. |
 | Local env | Docker Compose: valkey, gateway, upstream echo | Runs on one laptop. |
-| Deploy | Kubernetes + Helm (Phase 4) | 82% of container users run Kubernetes in production (CNCF 2026). |
+| Deploy | Kubernetes 1.30+ and a Helm chart ([guide](08-kubernetes.md)) | 82% of container users run Kubernetes in production (CNCF 2026). In the chart, nodes always follow the control plane: running from files too would double its settings and tests. |
+| Release signing | GitHub artifact attestations | Keyless Sigstore signing, checked with `gh attestation verify`. *`cosign`:* one more tool with permission to publish, for the same signature. |
+| Image scan | Trivy, from an image pinned by digest, in a job without secrets | *`trivy-action`:* its tags were taken over in March 2026. |
 | Load and chaos testing | k6 (open-loop `constant-arrival-rate`), toxiproxy | Closed-loop tools hide tail latency (coordinated omission). |
 | Licence | **Apache-2.0** + DCO sign-off | Explicit patent grant; DCO is lighter than a CLA. |
 
@@ -40,10 +42,12 @@ infinity-void/
 │   └── config/           # YAML load + validate (or fetched from ivcontrol)
 ├── deploy/
 │   ├── compose/          # docker-compose.yml, sample config
-│   └── helm/             # (Phase 4)
+│   └── helm/             # the chart, and example configs for it
 ├── test/
 │   ├── load/             # k6 scripts
-│   └── e2e/              # smoke tests against compose
+│   ├── e2e/              # smoke tests against compose
+│   ├── chart/            # renders the Helm chart and checks the objects
+│   └── kind/             # installs the chart on a real cluster
 ├── docs/                 # this documentation
 └── .github/workflows/    # CI
 ```

@@ -1,0 +1,407 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "infinity-void",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "description": "Set by Helm when this is a subchart; not used."
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        }
+      },
+      "required": [
+        "repository",
+        "tag",
+        "digest"
+      ]
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pepper": {
+          "type": "string"
+        },
+        "nodeKey": {
+          "type": "string"
+        },
+        "database": {
+          "type": "string"
+        },
+        "adminKeys": {
+          "type": "string"
+        },
+        "valkey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pepper",
+        "nodeKey",
+        "database",
+        "adminKeys",
+        "valkey"
+      ]
+    },
+    "valkey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tls": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tls"
+      ]
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "$ref": "#/$defs/count"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "resources": {
+          "type": "object"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "not": {
+                  "pattern": "^(IV_|PGPASSWORD$)"
+                }
+              }
+            }
+          }
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "$ref": "#/$defs/count"
+            },
+            "maxReplicas": {
+              "$ref": "#/$defs/count"
+            },
+            "targetCPU": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "targetCPU"
+          ]
+        },
+        "port": {
+          "$ref": "#/$defs/port"
+        },
+        "metricsPort": {
+          "$ref": "#/$defs/port"
+        }
+      },
+      "required": [
+        "replicas",
+        "service",
+        "autoscaling",
+        "port",
+        "metricsPort"
+      ]
+    },
+    "ratelimitd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "$ref": "#/$defs/count"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "resources": {
+          "type": "object"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "not": {
+                  "pattern": "^(IV_|PGPASSWORD$)"
+                }
+              }
+            }
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "port": {
+          "$ref": "#/$defs/port"
+        },
+        "metricsPort": {
+          "$ref": "#/$defs/port"
+        },
+        "allowedFrom": {
+          "$ref": "#/$defs/peers"
+        }
+      },
+      "required": [
+        "replicas",
+        "service",
+        "enabled",
+        "port",
+        "metricsPort",
+        "allowedFrom"
+      ]
+    },
+    "ivcontrol": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "$ref": "#/$defs/count"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "ClusterIP",
+                "NodePort",
+                "LoadBalancer"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        "resources": {
+          "type": "object"
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "not": {
+                  "pattern": "^(IV_|PGPASSWORD$)"
+                }
+              }
+            }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secretName": {
+              "type": "string"
+            },
+            "ca": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "secretName",
+            "ca"
+          ]
+        },
+        "allowPlaintext": {
+          "type": "boolean"
+        },
+        "allowedFrom": {
+          "$ref": "#/$defs/peers"
+        }
+      },
+      "required": [
+        "replicas",
+        "service",
+        "tls",
+        "allowPlaintext",
+        "allowedFrom"
+      ]
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowedFrom": {
+          "$ref": "#/$defs/peers"
+        }
+      },
+      "required": [
+        "allowedFrom"
+      ]
+    },
+    "networkPolicies": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ]
+    },
+    "trial": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "valkey": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "image"
+          ]
+        },
+        "postgres": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "image"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "valkey",
+        "postgres"
+      ]
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "peers": {
+      "type": "array",
+      "items": {
+        "minProperties": 1,
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "podSelector": {
+            "type": "object"
+          },
+          "namespaceSelector": {
+            "type": "object"
+          },
+          "ipBlock": {
+            "type": "object",
+            "required": [
+              "cidr"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "image",
+    "secrets",
+    "valkey",
+    "gateway",
+    "ratelimitd",
+    "ivcontrol",
+    "metrics",
+    "networkPolicies",
+    "trial"
+  ]
+}

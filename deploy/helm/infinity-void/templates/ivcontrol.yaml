@@ -1,0 +1,77 @@
+{{- $ctx := dict "root" $ "component" "ivcontrol" -}}
+{{- $own := .Values.ivcontrol -}}
+{{- $tls := $own.tls.secretName -}}
+{{- if and (not $tls) $own.tls.ca }}{{ fail "ivcontrol.tls.ca needs ivcontrol.tls.secretName" }}{{ end -}}
+{{- if and (not $tls) (not $own.allowPlaintext) }}
+{{- fail "ivcontrol's API carries admin and node keys: set ivcontrol.tls.secretName, or ivcontrol.allowPlaintext=true to send them unencrypted" }}
+{{- end -}}
+{{- if and $tls $own.allowPlaintext }}{{ fail "ivcontrol.allowPlaintext has no effect with ivcontrol.tls.secretName: set only one" }}{{ end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "iv.metadata" $ctx | nindent 2 }}
+spec:
+  replicas: {{ $own.replicas }}
+  {{- include "iv.rollout" $ctx | nindent 2 }}
+  template:
+    metadata:
+      labels:
+        {{- include "iv.selector" $ctx | nindent 8 }}
+    spec:
+      {{- include "iv.podScheduling" $ctx | nindent 6 }}
+      containers:
+        - {{- include "iv.container" $ctx | nindent 10 }}
+          args:
+            - -listen=:8090
+            - -metrics-listen=:9090
+            - -admin-keys-file=/etc/infinity-void/admin/admin-keys.yaml
+            {{- if $tls }}
+            - -tls-cert=/etc/infinity-void/tls/tls.crt
+            - -tls-key=/etc/infinity-void/tls/tls.key
+            {{- else }}
+            - -allow-plaintext
+            {{- end }}
+          env:
+            {{- include "iv.pepperEnv" $ | nindent 12 }}
+            {{- $db := include "iv.secret" (dict "root" $ "setting" "database") }}
+            {{- if .Values.trial.enabled }}
+            - {name: IV_DATABASE_URL, value: "postgres://ivcontrol@{{ include "iv.fullname" $ }}-postgres:5432/ivcontrol?sslmode=disable"}
+            - name: PGPASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $db }}, key: POSTGRES_PASSWORD}}
+            {{- else }}
+            - name: IV_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: {{ $db }}, key: IV_DATABASE_URL}}
+            {{- end }}
+            {{- with $own.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: api, containerPort: 8090}
+            - {name: metrics, containerPort: 9090}
+          # It opens its ports once the database schema is up to date, which may wait for another ivcontrol.
+          startupProbe:
+            httpGet: &healthz {path: /healthz, port: api, scheme: {{ ternary "HTTPS" "HTTP" (ne $tls "") }}}
+            periodSeconds: 2
+            failureThreshold: 150
+          livenessProbe:
+            httpGet: *healthz
+          readinessProbe:
+            httpGet: {path: /readyz, port: api, scheme: {{ ternary "HTTPS" "HTTP" (ne $tls "") }}}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - {name: admin-keys, mountPath: /etc/infinity-void/admin, readOnly: true}
+            {{- if $tls }}
+            - {name: tls, mountPath: /etc/infinity-void/tls, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: admin-keys
+          secret: {secretName: {{ include "iv.secret" (dict "root" $ "setting" "adminKeys") }}, items: [{key: admin-keys.yaml, path: admin-keys.yaml}]}
+        {{- if $tls }}
+        - name: tls
+          secret: {secretName: {{ include "iv.secretName" (dict "setting" "ivcontrol.tls.secretName" "name" $tls) }}, items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]}
+        {{- end }}
+---
+{{ include "iv.service" (merge (dict "type" $own.service.type "port" 8090 "target" "api") $ctx) }}
+---
+{{ include "iv.budget" $ctx }}

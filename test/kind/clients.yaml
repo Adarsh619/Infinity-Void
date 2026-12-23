@@ -1,0 +1,30 @@
+# Two client pods: the chart lets "edge" in, and "foreign" is everyone else. Plus an upstream.
+apiVersion: v1
+kind: Pod
+metadata: {name: client, namespace: edge}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - {name: client, image: "busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028", command: [sleep, infinity]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: client, namespace: foreign}
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - {name: client, image: "busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028", command: [sleep, infinity]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: echo, namespace: edge, labels: {app: echo}}
+spec:
+  containers:
+    - {name: echo, image: "hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414d670ae570240cbf95502cc18a9ba57e982ecac589760a186", args: ["-text=ok"]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: echo, namespace: edge}
+spec:
+  selector: {app: echo}
+  ports: [{port: 5678}]
