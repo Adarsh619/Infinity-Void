@@ -1,6 +1,7 @@
 image: {repository: infinity-void, tag: kind} # built and loaded by setup.sh
 secrets: {pepper: iv-pepper, nodeKey: iv-node-key, database: iv-database, adminKeys: iv-admin-keys}
 trial: {enabled: true}
+extraCA: {configMap: iv-extra-ca}
 ivcontrol:
   tls: {secretName: iv-control-tls, ca: true}
 ratelimitd:

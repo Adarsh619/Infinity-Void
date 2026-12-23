@@ -42,6 +42,7 @@ spec:
             - name: IV_DATABASE_URL
               valueFrom: {secretKeyRef: {name: {{ $db }}, key: IV_DATABASE_URL}}
             {{- end }}
+            {{- with include "iv.extraCAEnv" $ }}{{ . | nindent 12 }}{{ end }}
             {{- with $own.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -64,6 +65,7 @@ spec:
             {{- if $tls }}
             - {name: tls, mountPath: /etc/infinity-void/tls, readOnly: true}
             {{- end }}
+            {{- with include "iv.extraCAMount" $ }}{{ . | nindent 12 }}{{ end }}
       volumes:
         - name: admin-keys
           secret: {secretName: {{ include "iv.secret" (dict "root" $ "setting" "adminKeys") }}, items: [{key: admin-keys.yaml, path: admin-keys.yaml}]}
@@ -71,6 +73,7 @@ spec:
         - name: tls
           secret: {secretName: {{ include "iv.secretName" (dict "setting" "ivcontrol.tls.secretName" "name" $tls) }}, items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]}
         {{- end }}
+        {{- with include "iv.extraCAVolume" $ }}{{ . | nindent 8 }}{{ end }}
 ---
 {{ include "iv.service" (merge (dict "type" $own.service.type "port" 8090 "target" "api") $ctx) }}
 ---

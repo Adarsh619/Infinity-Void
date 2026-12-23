@@ -33,6 +33,7 @@ const (
   - {path_prefix: /open, upstream: "http://echo:5678", key: ip, policy: {name: open, rate: 10000, period: 1s, burst: 10000}}
   - {path_prefix: /limited, upstream: "http://echo:5678", key: ip, policy: {name: limited, rate: 5, period: 1h, burst: 5}}
   - {path_prefix: /key, upstream: "http://echo:5678", key: api_key, policy: {name: key, rate: 1000, period: 1s, burst: 1000}}
+  - {path_prefix: /private, upstream: "https://private.edge.svc:8443", key: ip, policy: {name: private, rate: 100, period: 1s, burst: 100}}
   - {path_prefix: /public, upstream: "https://example.com", key: ip, policy: {name: public, rate: 100, period: 1s, burst: 100}}
 `
 	descriptors = `
@@ -258,7 +259,7 @@ func TestChart(t *testing.T) {
 	}
 	step("first config", firstConfig)
 	step("traffic", traffic)
-	step("public authorities", publicAuthorities)
+	step("certificate authorities", authorities)
 	step("ratelimitd", ratelimitd)
 	step("network policies", networkPolicies)
 	step("rolling update", rollingUpdate)
@@ -315,8 +316,11 @@ func traffic(t *testing.T) {
 	eventually(t, 5*time.Second, "a revoked key is refused on every pod", func() bool { return only(statusOnEveryPod(t, key, "/key"), "401") })
 }
 
-// That the nodes got a config proves that they trust the private authority; it must not replace the public ones.
-func publicAuthorities(t *testing.T) {
+// That the nodes got a config proves that they trust ivcontrol's authority. Neither it nor the extra one may replace the public ones.
+func authorities(t *testing.T) {
+	if got := probe(t, "edge", "status", "", gateway+"/private"); got[0] != "200" {
+		t.Errorf("an upstream signed by the extra authority: %v", got)
+	}
 	eventually(t, 30*time.Second, "an upstream with a public certificate answers", func() bool {
 		got := probe(t, "edge", "status", "", gateway+"/public")[0]
 		return len(got) == 3 && got[0] != '5' // example.com itself answers 404
@@ -424,8 +428,8 @@ func upgrade(t *testing.T) {
 
 func uninstall(t *testing.T) {
 	run(t, "helm", "uninstall", name, "--namespace=iv", "--wait")
-	want := "secret/iv-admin-keys secret/iv-control-tls secret/iv-database secret/iv-node-key secret/iv-pepper"
-	eventually(t, time.Minute, "only the owner's Secrets are left", func() bool {
+	want := "configmap/iv-extra-ca secret/iv-admin-keys secret/iv-control-tls secret/iv-database secret/iv-node-key secret/iv-pepper"
+	eventually(t, time.Minute, "only the owner's ConfigMap and Secrets are left", func() bool {
 		out := kubectl(t, "get", "all,secrets,networkpolicies,poddisruptionbudgets,horizontalpodautoscalers,configmaps,persistentvolumeclaims", "--output=name")
 		l := slices.DeleteFunc(strings.Fields(out), func(s string) bool { return s == "configmap/kube-root-ca.crt" })
 		slices.Sort(l)

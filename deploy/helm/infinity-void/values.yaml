@@ -18,6 +18,11 @@ secrets:
 valkey:
   tls: false # connect to Valkey over TLS; its address is in the config documents
 
+# Certificate authorities to trust besides the public ones, for every outgoing TLS connection: Postgres (with
+# sslmode=verify-full), Valkey, upstreams and ivcontrol.
+extraCA:
+  configMap: "" # name of a ConfigMap with the key ca.crt: one or more PEM certificates
+
 gateway:
   replicas: 2 # ignored with autoscaling
   autoscaling:

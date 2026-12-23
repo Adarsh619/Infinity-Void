@@ -195,7 +195,7 @@ kubectl config set-context --current --namespace infinity-void
 **About these values:**
 
 - **Special characters** in the database password must be percent-encoded in the URL.
-- **Certificates of Postgres and Valkey** must come from a public authority: the chart can't add another one for them yet. Many managed databases, such as Amazon RDS, use their own. For Postgres you can then use `sslmode=require`. **It encrypts the connection but doesn't check who answers,** so use it only on a network you trust.
+- **Certificates of Postgres and Valkey** from a private authority, as many managed databases such as Amazon RDS use, need [one more step](#private-certificate-authorities).
 - **Least privilege in Valkey:** [doc 06](06-security-compliance.md#valkey) has the user that is enough.
 
 ### TLS for the control plane
@@ -213,6 +213,24 @@ spec:
 ```
 
 cert-manager also writes the authority's certificate into the Secret as `ca.crt`. `ivcontrol.tls.ca` below makes the nodes trust it.
+
+### Private certificate authorities
+
+Skip this if Postgres, Valkey and your upstreams have certificates from public authorities. Otherwise download the certificate of their authority, for example the bundle that your database provider offers, and store it:
+
+```sh
+kubectl create configmap iv-extra-ca --from-file=ca.crt=<downloaded file>
+```
+
+For several authorities, put all certificates into one file. Then add this to `my-values.yaml` below:
+
+```yaml
+extraCA: {configMap: iv-extra-ca}
+```
+
+**For Postgres, the URL also needs `sslmode=verify-full`.** With `require`, the connection is encrypted, but nobody checks who answers, even with this setting.
+
+The gateway, `ratelimitd` and `ivcontrol` then trust these authorities besides the public ones, for every outgoing TLS connection. That includes the connection to `ivcontrol`. **Whoever can change this ConfigMap can pose as any of these servers,** so guard it like a Secret. This needs a chart newer than `0.1.0`.
 
 ### Install
 
@@ -277,7 +295,20 @@ The gateway itself serves plain HTTP. **Never expose it directly to the internet
 | `iv-node-key` | Add the new key to `iv-admin-keys` and restart `ivcontrol`. Then change the Secret and restart the gateway and `ratelimitd`. Last, remove the old key and restart `ivcontrol` again |
 | `iv-valkey` | Restart the gateway and `ratelimitd` |
 | `iv-control-tls`, renewed | Nothing. If its authority changed, restart the gateway and `ratelimitd` |
+| `iv-extra-ca` | [Two rounds](#replace-a-private-authority), so that no connection breaks |
 | `iv-pepper` | Avoid it: **a new pepper invalidates every API key and admin key** |
+
+### Replace a private authority
+
+1. Add the new certificate to the file and keep the old one. Update the ConfigMap and restart all three programs:
+
+   ```sh
+   kubectl create configmap iv-extra-ca --from-file=ca.crt=<file> --dry-run=client -o yaml | kubectl apply -f -
+   kubectl rollout restart deployment --selector app.kubernetes.io/instance=infinity-void
+   ```
+
+2. Give the servers their new certificates.
+3. Remove the old certificate from the file, and repeat the commands. Until then the old authority is still trusted.
 
 ### Upgrade
 
@@ -286,6 +317,8 @@ The gateway itself serves plain HTTP. **Never expose it directly to the internet
 ```sh
 helm upgrade infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --version <new> --values my-values.yaml
 ```
+
+Use `--values`, not `--reuse-values`: a new chart may have settings that the old one didn't know, and then refuses to install.
 
 No request is lost: old pods finish their work while new ones take over. Behind a cloud load balancer there is [one exception](../deploy/helm/infinity-void/README.md#good-to-know).
 
@@ -327,6 +360,6 @@ Many installations of the operator select only monitors with a certain label, of
 |---|---|
 | Gateway pods stay "not ready" | `kubectl logs deployment/infinity-void-gateway`. "waiting for the control plane" means that no config is active, or that `ivcontrol` can't be reached |
 | `ivcontrol` restarts again and again | Its log. Usually Postgres can't be reached or refuses the login |
-| `certificate signed by unknown authority` | Set `ivcontrol.tls.ca: true`, and check that the Secret has `ca.crt` |
+| `certificate signed by unknown authority` | For `ivcontrol`: set `ivcontrol.tls.ca: true`, and check that the Secret has `ca.crt`. For Postgres, Valkey or an upstream: [add their authority](#private-certificate-authorities), and check that the file is in PEM format (`-----BEGIN CERTIFICATE-----`) |
 | Nobody reaches `ratelimitd` or the metrics | `allowedFrom` is empty |
 | Limits hit the wrong clients | [Traffic from outside](#traffic-from-outside) |

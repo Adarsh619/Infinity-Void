@@ -272,6 +272,10 @@ One Helm chart runs the whole system: `gateway`, `ratelimitd` (optional) and `iv
 
 55. **CI installs the chart on a real cluster** (`kind`, which enforces NetworkPolicies) for every pull request: upload and activate configs, send traffic, revoke a key, reach `ivcontrol` over TLS with a private authority, roll the gateway without a failed request, and confirm that a foreign pod can't reach Valkey.
 
+### Added after `v0.1.0`
+
+56. **`extraCA.configMap`** names a ConfigMap whose key `ca.crt` holds one or more certificate authorities. All three programs trust them in addition to the public ones, for every outgoing TLS connection: Postgres, Valkey, upstreams and `ivcontrol`. It is a ConfigMap because the certificates are public, and because tools such as trust-manager write one. A missing key or ConfigMap keeps the pod from starting.
+
 ## Threats added by the control plane
 
 | Threat | Control |
