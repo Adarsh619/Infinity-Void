@@ -30,3 +30,6 @@ secrets/
 .vscode/*
 !.vscode/extensions.json
 !.env.example
+
+# Cluster tests: kubeconfig, keys and certificates of the throwaway cluster.
+/test/kind/.work/
