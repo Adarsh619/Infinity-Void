@@ -25,31 +25,30 @@ import (
 )
 
 const (
-	name    = "iv-infinity-void"
+	name    = "infinity-void"
 	gateway = "http://" + name + "-gateway.iv.svc"
-	config  = `
-listen: ":8080"
-metrics_listen: ":9090"
-valkey_addr: "iv-infinity-void-valkey:6379"
-store_timeout: 1s # a slow machine must not turn a denial into a fail-open
-api_keys_file: keys.yaml
-routes:
-  - {path_prefix: /open, upstream: "http://echo.edge.svc:5678", key: ip, policy: {name: open, rate: 10000, period: 1s, burst: 10000}}
-  - {path_prefix: /limited, upstream: "http://echo.edge.svc:5678", key: ip, policy: {name: limited, rate: 5, period: 1h, burst: 5}}
-  - {path_prefix: /key, upstream: "http://echo.edge.svc:5678", key: api_key, policy: {name: key, rate: 1000, period: 1s, burst: 1000}}
+
+	// Added to the example documents of the guide, which the tests upload too.
+	routes = `
+  - {path_prefix: /open, upstream: "http://echo:5678", key: ip, policy: {name: open, rate: 10000, period: 1s, burst: 10000}}
+  - {path_prefix: /limited, upstream: "http://echo:5678", key: ip, policy: {name: limited, rate: 5, period: 1h, burst: 5}}
+  - {path_prefix: /key, upstream: "http://echo:5678", key: api_key, policy: {name: key, rate: 1000, period: 1s, burst: 1000}}
   - {path_prefix: /public, upstream: "https://example.com", key: ip, policy: {name: public, rate: 100, period: 1s, burst: 100}}
 `
-	rlsConfig = `
-grpc_listen: ":8081"
-metrics_listen: ":9091"
-valkey_addr: "iv-infinity-void-valkey:6379"
-store_timeout: 1s # a slow machine must not turn a denial into a fail-open
-domains:
-  - domain: edge
-    descriptors:
+	descriptors = `
       - {key: id, rate_limit: {unit: hour, requests_per_unit: 2}}
 `
 )
+
+func example(t *testing.T, file, more string) string {
+	t.Helper()
+	b, err := os.ReadFile("../../deploy/helm/examples/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.ReplaceAll(strings.TrimSpace(string(b))+more, "http://echo:5678", "http://echo.edge.svc:5678")
+	return doc + "store_timeout: 1s\n" // a slow machine must not turn a denial into a fail-open
+}
 
 func command(t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -282,7 +281,7 @@ func firstConfig(t *testing.T) {
 			}
 		}
 	}
-	for kind, doc := range map[string]string{"gateway": config, "ratelimitd": rlsConfig} {
+	for kind, doc := range map[string]string{"gateway": example(t, "gateway.yaml", routes), "ratelimitd": example(t, "ratelimitd.yaml", descriptors)} {
 		v := control(t, "POST", "/v1/configs/"+kind+"/versions", doc, 201)["version"]
 		control(t, "POST", "/v1/configs/"+kind+"/activate", fmt.Sprintf(`{"version":%v}`, v), 200)
 	}
@@ -299,6 +298,10 @@ func traffic(t *testing.T) {
 	}
 	if want := []string{"200", "200", "200", "200", "200", "429"}; !slices.Equal(codes, want) {
 		t.Errorf("codes %v, want %v: the pods share one limit", codes, want)
+	}
+
+	if got := probe(t, "edge", "status", "", gateway+"/echo", gateway+"/partner"); !slices.Equal(got, []string{"200", "401"}) {
+		t.Errorf("the example's routes: %v", got)
 	}
 
 	key, _ := control(t, "POST", "/v1/keys", `{"id":"kind","tenant":"kind"}`, 201)["key"].(string)
@@ -397,7 +400,7 @@ func outage(t *testing.T) {
 func upgrade(t *testing.T) {
 	upgradeTo := func(ready int, args ...string) {
 		t.Helper()
-		run(t, append([]string{"helm", "upgrade", "iv", "../../deploy/helm/infinity-void", "--namespace=iv", "--values=values.yaml"}, args...)...)
+		run(t, append([]string{"helm", "upgrade", name, "../../deploy/helm/infinity-void", "--namespace=iv", "--values=values.yaml"}, args...)...)
 		kubectl(t, "rollout", "status", "deployment/"+name+"-gateway", "--timeout=2m")
 		eventually(t, time.Minute, fmt.Sprintf("%d gateway pods after %v", ready, args), func() bool { return allReady(t, "gateway", ready) })
 	}
@@ -405,11 +408,17 @@ func upgrade(t *testing.T) {
 		upgradeTo(2, "--set=gateway.resources.requests.memory=80Mi")
 		upgradeTo(3, "--set=gateway.autoscaling.enabled=true,gateway.autoscaling.minReplicas=3")
 		upgradeTo(2, "--set=gateway.replicas=2")
+
+		// Another port, as the guide says: first the config, then the chart. A pod uses the port only after a restart.
+		doc := strings.Replace(example(t, "gateway.yaml", routes), `listen: ":8080"`, `listen: ":8000"`, 1)
+		v := control(t, "POST", "/v1/configs/gateway/versions", doc, 201)["version"]
+		control(t, "POST", "/v1/configs/gateway/activate", fmt.Sprintf(`{"version":%v,"expected":1}`, v), 200)
+		upgradeTo(2, "--set=gateway.port=8000")
 	})
 }
 
 func uninstall(t *testing.T) {
-	run(t, "helm", "uninstall", "iv", "--namespace=iv", "--wait")
+	run(t, "helm", "uninstall", name, "--namespace=iv", "--wait")
 	want := "secret/iv-admin-keys secret/iv-control-tls secret/iv-database secret/iv-node-key secret/iv-pepper"
 	eventually(t, time.Minute, "only the owner's Secrets are left", func() bool {
 		out := kubectl(t, "get", "all,secrets,networkpolicies,poddisruptionbudgets,horizontalpodautoscalers,configmaps,persistentvolumeclaims", "--output=name")

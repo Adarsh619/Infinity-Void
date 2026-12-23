@@ -7,7 +7,7 @@ export MSYS_NO_PATHCONV=1 # Git Bash would rewrite "/CN=..."; every path here is
 
 cluster=iv-kind
 work=test/kind/.work
-control=iv-infinity-void-ivcontrol.iv.svc
+control=infinity-void-ivcontrol.iv.svc
 mkdir -p "$work"
 export KUBECONFIG="$work/kubeconfig" # never your own
 
@@ -73,5 +73,5 @@ for ns in edge foreign; do
 done
 
 echo "installing the chart"
-helm install iv deploy/helm/infinity-void --namespace iv --values test/kind/values.yaml >/dev/null
+helm install infinity-void deploy/helm/infinity-void --namespace iv --values test/kind/values.yaml >/dev/null
 echo "ready for: go test -count=1 -tags=kind -timeout 15m ./test/kind/"
