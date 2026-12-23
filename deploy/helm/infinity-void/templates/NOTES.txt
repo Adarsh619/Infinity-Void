@@ -33,7 +33,7 @@
      ratelimitd: grpc_listen ":{{ .Values.ratelimitd.port }}", metrics_listen ":{{ .Values.ratelimitd.metricsPort }}"
 {{- end }}
 {{- if .Values.trial.enabled }}
-     both use    valkey_addr "{{ $name }}-valkey:6379"
+     each:       valkey_addr "{{ $name }}-valkey:6379"
 
 WARNING: trial.enabled runs Valkey and Postgres without persistent storage.
 All configs, API keys and counters are lost when their pods end. Don't use this in production.

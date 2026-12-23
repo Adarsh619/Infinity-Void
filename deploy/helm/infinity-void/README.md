@@ -2,6 +2,8 @@
 
 Installs the Infinity Void gateway, its control plane `ivcontrol` and, if you want it, the Envoy rate-limit service `ratelimitd`. The gateway and `ratelimitd` take their config and API keys from `ivcontrol`.
 
+The [Kubernetes guide](https://github.com/Adarsh619/Infinity-Void/blob/main/docs/08-kubernetes.md) leads through a trial and a production installation.
+
 **Needs:** Kubernetes 1.30 or later, a Postgres and a Valkey (or `trial.enabled`), and a network plugin that enforces NetworkPolicies.
 
 ## Secrets

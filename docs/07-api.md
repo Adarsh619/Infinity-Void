@@ -1,6 +1,6 @@
 # 07 · Control plane API
 
-Previous: [06 · Security, privacy & legal](06-security-compliance.md) · [Index](README.md)
+Previous: [06 · Security, privacy & legal](06-security-compliance.md) · [Index](README.md) · Next: [08 · Kubernetes](08-kubernetes.md)
 
 `ivcontrol` stores gateway and `ratelimitd` configs as numbered versions, manages API keys, and records every change. A gateway or `ratelimitd`, called a **node** here, can [follow it](#nodes) instead of reading local files.
 
@@ -173,10 +173,11 @@ A gateway or `ratelimitd` follows the control plane when it gets `-control-url`.
 | `-control-allow-plaintext` | `false` | Allow an `http://` address beyond loopback. Only for a private network |
 | `-node-name` | the host name | The name in `GET /v1/nodes`. Give each node of one kind its own |
 | `-state-dir` | none | Directory for the last good config. One per node; it must exist and be writable |
+| `-health-listen` | off | Address for `/healthz` (the process is up) and `/readyz` (it serves traffic). It opens at once, before the first config, and must not share a port with the config |
 | `IV_NODE_KEY` | required | An admin key with the role `node` |
 | `IV_KEY_PEPPER` | required | The same pepper as `ivcontrol`; a node with another one refuses the config |
 
-- **At startup** a node asks the control plane for 5 seconds, then uses the config in `-state-dir`, then waits. It opens no port until it has a config. **While `ratelimitd` waits, Envoy lets requests through without limits,** unless `failure_mode_deny` is `true`.
+- **At startup** a node asks the control plane for 5 seconds, then uses the config in `-state-dir`, then waits. It opens no port until it has a config, except `-health-listen`. **While `ratelimitd` waits, Envoy lets requests through without limits,** unless `failure_mode_deny` is `true`.
 - **A config that a node can't use** changes nothing: the old one keeps running, and the error is in `GET /v1/nodes`.
 - **While the control plane is down,** nodes keep running and try again every 30 seconds at most. Revoked API keys keep working until then.
 - **All gateways get the same config** and every active API key.
