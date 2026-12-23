@@ -152,7 +152,7 @@ Errors are JSON: `{"error":"<code>","detail":"<text>"}`. `limit` in any list is 
 | `-listen` | `127.0.0.1:8090` | API address |
 | `-metrics-listen` | off | Address for `/metrics` and `/healthz`, without authentication |
 | `-admin-keys-file` | `/etc/infinity-void/admin-keys.yaml` | Admin keys |
-| `-tls-cert`, `-tls-key` | none | PEM files; TLS 1.2 or later. A renewed certificate needs a restart |
+| `-tls-cert`, `-tls-key` | none | PEM files; TLS 1.2 or later. A renewed certificate is picked up within a minute |
 | `-allow-plaintext` | `false` | Allow plain HTTP beyond loopback, behind a proxy that terminates TLS |
 | `IV_DATABASE_URL` | required | Postgres 18 URL. Its password can go in `PGPASSWORD` instead |
 | `IV_KEY_PEPPER` | required | The same pepper as the gateways |
