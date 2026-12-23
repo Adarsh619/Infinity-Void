@@ -1,0 +1,9 @@
+# A first ratelimitd config for the Helm chart: docs/08-kubernetes.md uploads it.
+grpc_listen: ":8081" # must equal ratelimitd.port in the chart
+metrics_listen: ":9091" # must equal ratelimitd.metricsPort
+valkey_addr: "infinity-void-valkey:6379" # as in gateway.yaml
+domains:
+  - domain: edge # the "domain" of Envoy's ratelimit filter
+    descriptors:
+      - key: remote_address # one limit per client address
+        rate_limit: {unit: minute, requests_per_unit: 100}

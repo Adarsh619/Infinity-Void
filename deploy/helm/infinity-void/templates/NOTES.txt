@@ -1,0 +1,55 @@
+{{- $name := include "iv.fullname" . -}}
+{{- $tls := .Values.ivcontrol.tls.secretName -}}
+{{ if .Release.IsInstall }}The gateway{{ if .Values.ratelimitd.enabled }} and ratelimitd wait{{ else }} waits{{ end }} for a first config: the pods run, but stay "not ready" until you activate one.
+
+1. Reach the control plane from your machine:
+
+     kubectl --namespace {{ .Release.Namespace }} port-forward service/{{ $name }}-ivcontrol 8090
+
+2. With an admin key (the role "admin" in the Secret "{{ .Values.secrets.adminKeys }}"), upload gateway.yaml and activate it:
+{{ $api := "http://localhost:8090" }}{{ $curl := "curl" }}
+{{- if $tls }}
+{{- $host := printf "%s-ivcontrol.%s.svc" $name .Release.Namespace }}
+{{- $api = printf "https://%s:8090" $host }}
+{{- $curl = printf "curl --connect-to %s:8090:localhost:8090%s" $host (ternary " --cacert ca.crt" "" .Values.ivcontrol.tls.ca) }}
+{{- end }}
+{{- if .Values.ivcontrol.tls.ca }}
+     kubectl --namespace {{ .Release.Namespace }} get secret {{ $tls }} -o jsonpath='{.data.ca\.crt}' | base64 -d >ca.crt
+{{- end }}
+     {{ $curl }} -H "Authorization: Bearer $IV_ADMIN_KEY" --data-binary @gateway.yaml {{ $api }}/v1/configs/gateway/versions
+     {{ $curl }} -H "Authorization: Bearer $IV_ADMIN_KEY" --data '{"version": 1}' {{ $api }}/v1/configs/gateway/activate
+{{- if .Values.ratelimitd.enabled }}
+
+   Do the same for ratelimitd.yaml with "ratelimitd" in place of "gateway".
+{{- end }}
+
+   Use the version from the first answer in the second command.
+   docs/07-api.md in the repository describes the API.
+
+{{ end }}The active configs must listen on the chart's ports:
+
+     gateway:    listen ":{{ .Values.gateway.port }}", metrics_listen ":{{ .Values.gateway.metricsPort }}"
+{{- if .Values.ratelimitd.enabled }}
+     ratelimitd: grpc_listen ":{{ .Values.ratelimitd.port }}", metrics_listen ":{{ .Values.ratelimitd.metricsPort }}"
+{{- end }}
+{{- if .Values.trial.enabled }}
+     each:       valkey_addr "{{ $name }}-valkey:6379"
+
+WARNING: trial.enabled runs Valkey and Postgres without persistent storage.
+All configs, API keys and counters are lost when their pods end. Don't use this in production.
+If the Postgres pod was replaced, create its tables again:
+
+     kubectl --namespace {{ .Release.Namespace }} rollout restart deployment/{{ $name }}-ivcontrol
+{{- end }}
+{{- if not $tls }}
+
+WARNING: ivcontrol.allowPlaintext sends admin and node keys unencrypted through the cluster.
+{{- end }}
+{{- if not .Values.networkPolicies.enabled }}
+
+WARNING: networkPolicies.enabled is false. Any pod in the cluster can reach the metrics ports
+{{- if .Values.ratelimitd.enabled }}, ratelimitd (which has no authentication){{ end }}{{ if .Values.trial.enabled }}, the trial Valkey and Postgres{{ end }} and ivcontrol's API.
+{{- else if and .Values.ratelimitd.enabled (not .Values.ratelimitd.allowedFrom) }}
+
+NOTE: nobody can reach ratelimitd yet. Allow your Envoy in ratelimitd.allowedFrom.
+{{- end }}

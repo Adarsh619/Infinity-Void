@@ -1,0 +1,20 @@
+# A first gateway config for the Helm chart: docs/08-kubernetes.md uploads it. Every field: deploy/compose/gateway.yaml.
+listen: ":8080" # must equal gateway.port in the chart
+metrics_listen: ":9090" # must equal gateway.metricsPort
+valkey_addr: "infinity-void-valkey:6379" # the trial Valkey of a release named infinity-void; replace it with yours
+# Behind an ingress or an HTTP load balancer, list its addresses. Otherwise all clients share one per-IP limit.
+trusted_proxies: []
+api_keys_file: keys.yaml # always this name: the keys come from ivcontrol
+# Cheap per-IP limit in each pod, before routing and authentication.
+preauth: {name: preauth-ip, rate: 50, period: 1s, burst: 100}
+routes:
+  # Anyone, limited per client address.
+  - path_prefix: /echo
+    upstream: "http://echo:5678" # a Service in the same namespace
+    key: ip
+    policy: {name: echo-per-ip, rate: 10, period: 1m, burst: 10}
+  # Only with an API key (header X-API-Key), limited per key.
+  - path_prefix: /partner
+    upstream: "http://echo:5678"
+    key: api_key
+    policy: {name: partner-per-key, rate: 100, period: 1m, burst: 20}

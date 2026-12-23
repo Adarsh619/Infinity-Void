@@ -1,0 +1,7 @@
+# One control plane and two workers, so that pods really spread and network rules cross machines.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

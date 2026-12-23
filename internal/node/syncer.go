@@ -3,6 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -95,6 +96,8 @@ func New(o Options, kind string, h *keyhash.Hasher, m *obs.Metrics, log *slog.Lo
 	// same connection, even if a firewall has dropped it.
 	tr.Protocols = new(http.Protocols)
 	tr.Protocols.SetHTTP1(true)
+	// The copied TLS config still offers HTTP/2, and ivcontrol would then choose it.
+	tr.TLSClientConfig = &tls.Config{NextProtos: []string{"http/1.1"}}
 	s := &Syncer{
 		url: u.JoinPath("v1/nodes/poll").String(), key: o.Key, kind: kind, h: h, m: m, log: log,
 		logError:      limiter.LogErrors(log, "polling the control plane failed", 30*time.Second),

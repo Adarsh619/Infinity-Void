@@ -1,0 +1,32 @@
+# Every setting differs from its default.
+image:
+  repository: registry.example.com/mirror/infinity-void
+  tag: ""
+  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+secrets: {pepper: iv-pepper, nodeKey: iv-node, database: iv-db, adminKeys: iv-admins, valkey: iv-valkey}
+valkey: {tls: true}
+gateway:
+  autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 20, targetCPU: 60}
+  port: 8000
+  metricsPort: 9000
+  service: {type: LoadBalancer}
+  resources: {requests: {cpu: "1", memory: 256Mi}, limits: {memory: 512Mi}}
+  extraEnv: [{name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel:4318"}]
+ratelimitd:
+  enabled: true
+  replicas: 4
+  port: 8100
+  metricsPort: 9100
+  service: {type: NodePort}
+  resources: {limits: {memory: 512Mi}}
+  extraEnv: [{name: A, value: b}]
+  allowedFrom: [{namespaceSelector: {matchLabels: {team: edge}}, podSelector: {matchLabels: {app: envoy}}}]
+ivcontrol:
+  replicas: 3
+  tls: {secretName: iv-tls, ca: true}
+  service: {type: NodePort}
+  resources: {limits: {memory: 512Mi}}
+  extraEnv: [{name: A, valueFrom: {fieldRef: {fieldPath: metadata.name}}}]
+  allowedFrom: [{ipBlock: {cidr: 10.1.0.0/16}}]
+metrics:
+  allowedFrom: [{namespaceSelector: {matchLabels: {team: monitoring}}}]

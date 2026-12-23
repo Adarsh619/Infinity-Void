@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/07` (07 is the admin API). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is in progress: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Kubernetes; in progress, plan `docs/superpowers/plans/2026-12-23-phase4c-kubernetes.md`). In 4c, the health listener, renewed certificates, Valkey login, and the image and release workflow are done; the Helm chart, the `kind` tests and the guide are left. The owner pushes release tags; nothing is published without them. The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
+Infinity Void is a distributed rate limiter and API gateway written in Go (module `github.com/Adarsh619/infinity-void`, toolchain go1.27.5). Design docs live in `docs/01`–`docs/08` (07 is the admin API, 08 the Kubernetes guide). Implementation plans live in `docs/superpowers/plans/`, specs in `docs/superpowers/specs/`. Phases 1, 2a (API-key auth), 2b (hot reload + observability), 2c (hardening + IETF headers) and 3 (`ratelimitd` for Envoy + shadow mode) are complete. Phase 4 (control plane) is complete: spec `docs/superpowers/specs/2026-12-22-phase4-control-plane-design.md`, split into 4a (Postgres store, admin API, `ivcontrol`; complete), 4b (nodes fetch config and keys; complete) and 4c (Kubernetes; plan `docs/superpowers/plans/2026-12-23-phase4c-kubernetes.md`). The owner pushes release tags; nothing is published without them. `v0.1.0` (24 Dec 2026) is the first. The owner has decided that the project stays non-commercial and that GCRA stays the default algorithm. Open inputs for later phases are the deferred minors in the `.superpowers/` ledgers and the p99 overhead gap in `docs/05-pipelines.md` Results.
 
 ## Owner rules
 
 - **Approval:** ask before every `git commit`, `git push` and PR merge, and get explicit approval for each one.
-- **Branches:** `main` is protected (ruleset `protect-main`). Work goes on one branch per task, merged through a PR that needs the checks `test`, `lint`, `vuln`, `integration` and `fuzz-ok` to pass. Merge only when GitHub reports the PR as `CLEAN`: `UNSTABLE` means a check that isn't required, such as CodeQL, has failed.
+- **Branches:** `main` is protected (ruleset `protect-main`). Work goes on one branch per task, merged through a PR that needs the checks `test`, `lint`, `vuln`, `integration`, `fuzz-ok`, `image`, `chart` and `kind` to pass. Merge only when GitHub reports the PR as `CLEAN`: `UNSTABLE` means a check that isn't required, such as CodeQL, has failed.
 - **Commits:** sign off with `git commit -s` and add the `Co-Authored-By` trailer.
 - **Planning:** plan and execute phases with the superpowers skills (writing-plans, executing-plans, TDD) plus `andrej-karpathy-skills:karpathy-guidelines`. Write the failing test first.
 - **Status:** after each task, list what is still pending.
@@ -19,7 +19,10 @@ Infinity Void is a distributed rate limiter and API gateway written in Go (modul
 ```powershell
 go test ./...                                   # unit tests (miniredis, no Docker)
 go test -run TestGCRARefill ./internal/limiter/ # single test
-go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags integration,e2e,e2econtrol to cover all tests)
+go vet ./...; gofmt -l .; golangci-lint run     # CI lint gates (add --build-tags integration,e2e,e2econtrol,chart,kind to cover all tests)
+go test -tags=chart ./test/chart/               # renders the Helm chart; needs helm in PATH and Docker
+bash test/kind/setup.sh; go test -count=1 -tags=kind -timeout 15m ./test/kind/ -v   # chart on a real cluster, about 5 minutes; run setup.sh (Git Bash) before every test run
+kind delete cluster --name iv-kind              # remove that cluster
 govulncheck ./...                               # CI vuln gate
 docker run -d -p 6380:6379 --name iv-valkey valkey/valkey:8
 docker run -d -p 127.0.0.1:15432:5432 -e POSTGRES_PASSWORD=test --name iv-postgres public.ecr.aws/docker/library/postgres:18
@@ -111,7 +114,7 @@ The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway
 - **History is append-only:** triggers protect `audit_log` and `configs`. Change the schema only by adding a numbered file to `migrations/`; never edit one that has been merged.
 - **`api.go`:** every endpoint is a row in `NewAPI`'s `routes` table with its role, and `TestRolesOnEveryRoute` checks each row. Authentication and the role check run before a handler can read the body. Metrics and logs use the route pattern and the key's id, never the key. A new API key appears in one place: the response of `POST /v1/keys`.
 - **`nodes.go`:** the long poll. A snapshot is built once per `state.seq` and kind and shared by all waiting nodes; never build one per node. A `node` key may do nothing but poll, and a `viewer` may not poll, because snapshots contain key hashes.
-- **`internal/node`:** `wire.go` has the types both sides share; a new `Snapshot` field needs `omitempty`, or mixed `ivcontrol` versions disagree on ETags. `Syncer` is the client loop: at most one poll a second, HTTP/1.1 only (Go's HTTP/2 client keeps using a connection that a firewall dropped), and a cache in `-state-dir`. Its time-dependent tests use `synctest`.
+- **`internal/node`:** `wire.go` has the types both sides share; a new `Snapshot` field needs `omitempty`, or mixed `ivcontrol` versions disagree on ETags. `Syncer` is the client loop: at most one poll a second, HTTP/1.1 only (Go's HTTP/2 client keeps using a connection that a firewall dropped), and a cache in `-state-dir`. The TLS handshake must offer only HTTP/1.1 too: `ivcontrol` picks HTTP/2 if it can, and then no poll works. Its time-dependent tests use `synctest`.
 - **In the programs:** `app.Apply` and `rls.Holder.Apply` are `Reload` for a config that is already loaded. `internal/node/nodetest` is the fake control plane for tests of whole processes.
 - **`-health-listen`** (`internal/health`, off by default, for the gateway and `ratelimitd`): `/healthz` and `/readyz` on a port that is open before the first config arrives. Bind every listener before calling `Ready`, and call `NotReady` before the drain. `/readyz` ignores Valkey's state on purpose.
 - **Ports in process tests** come from `internal/testport`, never from `:0` and closing it: the OS may hand that port out again.
@@ -119,10 +122,20 @@ The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway
 
 Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
 
-Releases (`.github/workflows/release.yml`, steps in `docs/05-pipelines.md`): a `v*` tag publishes the image and the chart to GHCR.
+Releases (`.github/workflows/release.yml`, steps in `docs/05-pipelines.md`): a `v*` tag publishes the image and the chart to GHCR, after the owner approves the run. The ruleset `protect-release-tags` keeps tags from being moved or deleted. The next release needs a new `version` and `appVersion` first.
 
 - `check-release.sh` refuses a tag that isn't on `main` or doesn't equal `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml`. It also needs exactly one line `  digest: ""` in the chart's `values.yaml`, which the workflow fills in.
 - `check-unpublished.sh` keeps a version from being overwritten. It must send the `Accept` header: without it GHCR answers 404 for versions that exist. Tests for both scripts: `bash .github/scripts/<name>_test.sh`.
 - Pin every action by commit and every image by digest. Only the `publish` job may write; the image scan in `ci.yml` gets no secrets and no Docker socket.
+
+The Helm chart (`deploy/helm/infinity-void`) always runs the nodes from the control plane:
+
+- Secrets are never values, only names of existing Secrets, and `iv.secret` errors never repeat what was given. A program gets only the keys in the spec's B47 table; `TestSecretsPerProgram` pins it.
+- A NetworkPolicy rule without `from` admits everyone, so an empty `allowedFrom` must render no rule at all.
+- The gateway's `LoadBalancer` and `NodePort` Services need `externalTrafficPolicy: Local`: otherwise all clients share a node's address, and so one per-IP limit.
+- Selectors can't change after an installation: never add a label to `iv.selector`.
+- Listener ports come from the config document; the chart's `port` and `metricsPort` must match it. 8070 is the health port.
+- `test/kind` uploads `deploy/helm/examples/*.yaml`, so the documents in the guide can't go stale. Change the guide's commands only after running them.
+- A new setting goes into `values.yaml`, `values.schema.json` (which rejects unknown ones) and `test/chart/values/full.yaml`.
 
 Execution ledgers for plans live in `.superpowers/` (gitignored). They record rulings and deferred minor issues that later plans pick up.

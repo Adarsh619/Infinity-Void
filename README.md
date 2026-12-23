@@ -8,7 +8,7 @@ A distributed rate limiter and API gateway, written in Go. The gateway runs limi
 
 The same engine also runs as a gRPC rate-limit service that Envoy can call.
 
-> Status: **Phases 1 to 3 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics) and the Envoy rate-limit service. Phase 4 is in progress: the control plane works, and Kubernetes packaging is next. See the [documentation index](docs/README.md).
+> Status: **Phases 1 to 4 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics), the Envoy rate-limit service, and the control plane with a Helm chart for Kubernetes. The first release is [`v0.1.0`](https://github.com/Adarsh619/Infinity-Void/releases/tag/v0.1.0). See the [documentation index](docs/README.md).
 
 ## Quick start
 
@@ -153,6 +153,10 @@ With `docker-compose.control.yml` added, the gateway and `ratelimitd` take their
 
 **If the control plane is down,** the nodes keep running, and after a restart they use their last good config. API keys you revoke in the meantime keep working until the nodes reach it again.
 
+## Kubernetes
+
+A Helm chart installs the gateway, `ivcontrol` and optionally `ratelimitd`. The [Kubernetes guide](docs/08-kubernetes.md) has a 10-minute trial on your own machine and the production setup.
+
 ## Development
 
 ```powershell
@@ -163,6 +167,8 @@ go test ./...                                                     # unit tests
 $env:VALKEY_ADDR="localhost:6380"; $env:IV_TEST_DATABASE_URL="postgres://postgres:test@localhost:15432/postgres"; go test -tags=integration ./...
 go test -tags=e2e ./test/e2e/                                     # needs the compose stack
 go test -tags=e2econtrol ./test/e2e/                              # needs the stack with docker-compose.control.yml
+go test -tags=chart ./test/chart/                                 # renders the Helm chart; needs helm and Docker
+bash test/kind/setup.sh; go test -count=1 -tags=kind -timeout 15m ./test/kind/   # the chart on a real cluster; needs kind too
 ```
 
 The p50/p99 load-test baseline is in [docs/05-pipelines.md](docs/05-pipelines.md#results).
