@@ -286,6 +286,11 @@ func firstConfig(t *testing.T) {
 		control(t, "POST", "/v1/configs/"+kind+"/activate", fmt.Sprintf(`{"version":%v}`, v), 200)
 	}
 	eventually(t, 30*time.Second, "the nodes are ready", func() bool { return allReady(t, "gateway", 2) && allReady(t, "ratelimitd", 2) })
+	// A pod is ready a moment before every machine routes its Service to it.
+	eventually(t, 15*time.Second, "both Services answer", func() bool {
+		return only(probe(t, "edge", "status", "", gateway+"/open"), "200") &&
+			only(probe(t, "edge", "tcp", name+"-ratelimitd.iv.svc:8081"), "open")
+	})
 	if l := pods(t, "gateway"); l[0].Spec.NodeName == l[1].Spec.NodeName {
 		t.Errorf("both gateway pods run on %s", l[0].Spec.NodeName)
 	}

@@ -8,7 +8,7 @@ A distributed rate limiter and API gateway, written in Go. The gateway runs limi
 
 The same engine also runs as a gRPC rate-limit service that Envoy can call.
 
-> Status: **Phases 1 to 4 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics), the Envoy rate-limit service, and the control plane with a Helm chart for Kubernetes. The first release is next. See the [documentation index](docs/README.md).
+> Status: **Phases 1 to 4 complete**: the rate-limit engine, the gateway (API keys, hot reload, metrics), the Envoy rate-limit service, and the control plane with a Helm chart for Kubernetes. The first release is [`v0.1.0`](https://github.com/Adarsh619/Infinity-Void/releases/tag/v0.1.0). See the [documentation index](docs/README.md).
 
 ## Quick start
 
