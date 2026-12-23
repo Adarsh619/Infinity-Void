@@ -38,14 +38,22 @@ kubectl delete namespace iv edge foreign --ignore-not-found --wait >/dev/null
 for ns in iv edge foreign; do kubectl create namespace "$ns" >/dev/null; done
 
 ssl() { openssl "$@" 2>"$work/openssl.log" || { cat "$work/openssl.log" >&2; return 1; }; } # prints progress to stderr
-# A private authority and a certificate for ivcontrol's Service.
-ssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=iv-kind test CA" \
-  -keyout "$work/ca.key" -out "$work/ca.crt"
-ssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$control" \
-  -keyout "$work/tls.key" -out "$work/tls.csr"
-printf 'subjectAltName=DNS:%s\n' "$control" >"$work/san.cnf"
-ssl x509 -req -in "$work/tls.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -days 2 \
-  -extfile "$work/san.cnf" -out "$work/tls.crt"
+# authority <name>: a new private authority. certificate <authority> <name> <DNS name>: signed by it.
+authority() {
+  ssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=iv-kind $1" \
+    -keyout "$work/$1.key" -out "$work/$1.crt"
+}
+certificate() {
+  ssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$3" -keyout "$work/$2.key" -out "$work/$2.csr"
+  printf 'subjectAltName=DNS:%s\n' "$3" >"$work/san.cnf"
+  ssl x509 -req -in "$work/$2.csr" -CA "$work/$1.crt" -CAkey "$work/$1.key" -CAcreateserial -days 2 \
+    -extfile "$work/san.cnf" -out "$work/$2.crt"
+}
+# Two of them: "ca" signs for ivcontrol, "extra" for an upstream.
+authority ca
+certificate ca tls "$control"
+authority extra
+certificate extra private private.edge.svc
 
 IV_KEY_PEPPER="$(openssl rand -hex 32)"
 export IV_KEY_PEPPER
@@ -65,12 +73,18 @@ secret iv-database --from-file=POSTGRES_PASSWORD="$work/password"
 secret iv-admin-keys --from-file=admin-keys.yaml="$work/admin-keys.yaml"
 secret iv-control-tls --type=kubernetes.io/tls --from-file=tls.crt="$work/tls.crt" --from-file=tls.key="$work/tls.key" --from-file=ca.crt="$work/ca.crt"
 
+kubectl create configmap iv-extra-ca --namespace iv --from-file=ca.crt="$work/extra.crt" >/dev/null
+
 kubectl apply -f test/kind/clients.yaml >/dev/null
 kubectl wait --namespace edge --for=condition=Ready pod/client pod/echo --timeout=120s >/dev/null
 kubectl wait --namespace foreign --for=condition=Ready pod/client --timeout=120s >/dev/null
 for ns in edge foreign; do
   kubectl exec -i --namespace "$ns" client -- sh -c 'cat >/tmp/probe && chmod +x /tmp/probe' <"$work/probe"
 done
+for file in private.crt private.key; do
+  kubectl exec -i --namespace edge client -- sh -c "cat >/tmp/$file" <"$work/$file"
+done
+kubectl exec --namespace edge client -- sh -c '/tmp/probe serve /tmp/private.crt /tmp/private.key >/tmp/serve.log 2>&1 &'
 
 echo "installing the chart"
 helm install infinity-void deploy/helm/infinity-void --namespace iv --values test/kind/values.yaml >/dev/null

@@ -133,6 +133,7 @@ The Helm chart (`deploy/helm/infinity-void`) always runs the nodes from the cont
 - Secrets are never values, only names of existing Secrets, and `iv.secret` errors never repeat what was given. A program gets only the keys in the spec's B47 table; `TestSecretsPerProgram` pins it.
 - A NetworkPolicy rule without `from` admits everyone, so an empty `allowedFrom` must render no rule at all.
 - The gateway's `LoadBalancer` and `NodePort` Services need `externalTrafficPolicy: Local`: otherwise all clients share a node's address, and so one per-IP limit.
+- Extra authorities go into `SSL_CERT_DIR`, always with `/etc/ssl/certs` first: Go reads only the folders listed there. `SSL_CERT_FILE` is taken by `ivcontrol`'s authority.
 - Selectors can't change after an installation: never add a label to `iv.selector`.
 - Listener ports come from the config document; the chart's `port` and `metricsPort` must match it. 8070 is the health port.
 - `test/kind` uploads `deploy/helm/examples/*.yaml`, so the documents in the guide can't go stale. Change the guide's commands only after running them.

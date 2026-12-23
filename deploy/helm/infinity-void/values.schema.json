@@ -106,9 +106,9 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "description": "The chart sets IV_*, PGPASSWORD, SSL_CERT_FILE and SSL_CERT_DIR itself.",
                 "not": {
-                  "pattern": "^(IV_|PGPASSWORD$)"
+                  "pattern": "^(IV_|PGPASSWORD$|SSL_CERT_(FILE|DIR)$)"
                 }
               }
             }
@@ -190,9 +190,9 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "description": "The chart sets IV_*, PGPASSWORD, SSL_CERT_FILE and SSL_CERT_DIR itself.",
                 "not": {
-                  "pattern": "^(IV_|PGPASSWORD$)"
+                  "pattern": "^(IV_|PGPASSWORD$|SSL_CERT_(FILE|DIR)$)"
                 }
               }
             }
@@ -256,9 +256,9 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "The chart sets IV_* and PGPASSWORD itself.",
+                "description": "The chart sets IV_*, PGPASSWORD, SSL_CERT_FILE and SSL_CERT_DIR itself.",
                 "not": {
-                  "pattern": "^(IV_|PGPASSWORD$)"
+                  "pattern": "^(IV_|PGPASSWORD$|SSL_CERT_(FILE|DIR)$)"
                 }
               }
             }
@@ -358,6 +358,18 @@
         "valkey",
         "postgres"
       ]
+    },
+    "extraCA": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "configMap"
+      ]
     }
   },
   "$defs": {
@@ -402,6 +414,7 @@
     "ivcontrol",
     "metrics",
     "networkPolicies",
-    "trial"
+    "trial",
+    "extraCA"
   ]
 }

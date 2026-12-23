@@ -5,6 +5,7 @@ image:
   digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 secrets: {pepper: iv-pepper, nodeKey: iv-node, database: iv-db, adminKeys: iv-admins, valkey: iv-valkey}
 valkey: {tls: true}
+extraCA: {configMap: iv-extra-ca}
 gateway:
   autoscaling: {enabled: true, minReplicas: 3, maxReplicas: 20, targetCPU: 60}
   port: 8000

@@ -105,6 +105,10 @@ type podSpec struct {
 			SecretName string `yaml:"secretName"`
 			Items      []struct{ Key, Path string }
 		} `yaml:"secret"`
+		ConfigMap *struct {
+			Name  string `yaml:"name"`
+			Items []struct{ Key, Path string }
+		} `yaml:"configMap"`
 	} `yaml:"volumes"`
 }
 
@@ -297,12 +301,14 @@ func TestChartRefuses(t *testing.T) {
 		"port used twice":          {"minimal", "gateway.metricsPort=8080", "gateway.metricsPort"},
 		"health port":              {"minimal", "gateway.port=8070", "8070"},
 		"TLS secret, not a name":   {"minimal", "ivcontrol.tls.secretName=0123456789 0123456789", "ivcontrol.tls.secretName"},
+		"extra CA, not a name":     {"minimal", "extraCA.configMap=-----BEGIN CERTIFICATE-----", "extraCA.configMap"},
 		"policies set to null":     {"minimal", "networkPolicies.enabled=null", "networkPolicies"},
 		"replicas set to null":     {"minimal", "gateway.replicas=null", "replicas"},
 		"TLS set to null":          {"minimal", "ivcontrol.tls=null", "tls"},
 		"more min than max":        {"full", "gateway.autoscaling.minReplicas=21", "gateway.autoscaling.minReplicas"},
 		"address block without IP": {"trial", "ivcontrol.allowedFrom[0].ipBlock.except=x", "ipBlock"},
 		"the chart's own variable": {"minimal", "gateway.extraEnv[0].name=IV_KEY_PEPPER", "extraEnv"},
+		"another list of roots":    {"minimal", "ivcontrol.extraEnv[0].name=SSL_CERT_DIR", "extraEnv"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -340,8 +346,8 @@ func TestPodSecurity(t *testing.T) {
 				}
 			}
 			for _, vol := range pod.Volumes {
-				if vol.EmptyDir == nil && vol.Secret == nil {
-					t.Errorf("%s %s: volume %s is neither an emptyDir nor a Secret", v, c, vol.Name)
+				if vol.EmptyDir == nil && vol.Secret == nil && vol.ConfigMap == nil {
+					t.Errorf("%s %s: volume %s is no emptyDir, Secret or ConfigMap", v, c, vol.Name)
 				}
 			}
 		}
@@ -486,11 +492,32 @@ func TestTLS(t *testing.T) {
 			if ok != tc.ca || (ok && e.Value != "/etc/infinity-void/control-ca/ca.crt") {
 				t.Errorf("%s %s: SSL_CERT_FILE %+v, want it: %v", v, c, e, tc.ca)
 			}
-			if _, ok := env(k, "SSL_CERT_DIR"); ok {
-				t.Errorf("%s %s: SSL_CERT_DIR would hide the public authorities", v, c)
-			}
 			if e, ok := env(k, "IV_VALKEY_TLS"); ok != (v == "full") || (ok && e.Value != "true") {
 				t.Errorf("%s %s: IV_VALKEY_TLS %+v", v, c, e)
+			}
+		}
+	}
+}
+
+// Every program trusts the extra authorities, in addition to the public ones.
+func TestExtraCA(t *testing.T) {
+	t.Parallel()
+	for _, v := range variants(t) {
+		for c, d := range all(t, render(t, v), "Deployment") {
+			var maps []string
+			for _, vol := range d.Spec.Template.Spec.Volumes {
+				if vol.ConfigMap != nil {
+					maps = append(maps, vol.ConfigMap.Name)
+				}
+			}
+			// Without /etc/ssl/certs, Go would no longer read the public authorities.
+			e, ok := env(d.Spec.Template.Spec.Containers[0], "SSL_CERT_DIR")
+			if v == "full" {
+				if !slices.Equal(maps, []string{"iv-extra-ca"}) || e.Value != "/etc/ssl/certs:/etc/infinity-void/extra-ca" {
+					t.Errorf("%s %s: ConfigMaps %v, SSL_CERT_DIR %q", v, c, maps, e.Value)
+				}
+			} else if ok || len(maps) > 0 {
+				t.Errorf("%s %s: ConfigMaps %v, SSL_CERT_DIR %q, want none", v, c, maps, e.Value)
 			}
 		}
 	}
@@ -693,12 +720,17 @@ func TestWiring(t *testing.T) {
 					if vol.Name != m.Name {
 						continue
 					}
-					if vol.Secret == nil {
+					switch {
+					case vol.Secret != nil:
+						for _, i := range vol.Secret.Items {
+							mounted[m.MountPath+"/"+i.Path] = true
+						}
+					case vol.ConfigMap != nil:
+						for _, i := range vol.ConfigMap.Items {
+							mounted[m.MountPath+"/"+i.Path] = true
+						}
+					default:
 						mounted[m.MountPath] = true
-						continue
-					}
-					for _, i := range vol.Secret.Items {
-						mounted[m.MountPath+"/"+i.Path] = true
 					}
 				}
 			}
@@ -710,6 +742,10 @@ func TestWiring(t *testing.T) {
 			}
 			if e, ok := env(k, "SSL_CERT_FILE"); ok {
 				used[e.Value] = true
+			}
+			if e, ok := env(k, "SSL_CERT_DIR"); ok {
+				_, dir, _ := strings.Cut(e.Value, ":")
+				used[dir+"/ca.crt"] = true
 			}
 			if c == "postgres" { // the image's own directories
 				used = map[string]bool{"/var/lib/postgresql": true, "/var/run/postgresql": true, "/tmp": true}

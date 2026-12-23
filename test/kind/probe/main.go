@@ -3,6 +3,7 @@
 //	probe status <api key or ""> <url>...           prints one status code (or error) per URL
 //	probe tcp <host:port>...                        prints "open" or "closed" per address
 //	probe rls <host:port> <domain> <key> <value>    asks ratelimitd, prints its code
+//	probe serve <certificate> <key>                 answers HTTPS on port 8443
 //	probe load <requests per second> <url>          runs until /tmp/stop exists, prints "<ok> ok, <n> failed" and the first failures
 package main
 
@@ -40,6 +41,9 @@ func main() {
 		})
 	case "rls":
 		fmt.Println(rls(args[0], args[1], args[2], args[3]))
+	case "serve":
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
+		fmt.Println(http.ListenAndServeTLS(":8443", args[0], args[1], h)) //nolint:gosec // a test server without timeouts
 	case "load":
 		rps, err := strconv.Atoi(args[0])
 		if err != nil {

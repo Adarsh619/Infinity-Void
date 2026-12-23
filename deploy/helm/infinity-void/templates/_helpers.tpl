@@ -44,6 +44,26 @@ labels:
 {{- include "iv.secretName" (dict "setting" (printf "secrets.%s" .setting) "name" (index .root.Values.secrets .setting)) -}}
 {{- end }}
 
+{{/* The three parts of extraCA.configMap in a pod: empty without it. */}}
+{{- define "iv.extraCAEnv" -}}
+{{- if .Values.extraCA.configMap -}}
+# Once SSL_CERT_FILE is set, Go finds the public authorities only through the first folder.
+- {name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/infinity-void/extra-ca"}
+{{- end }}
+{{- end }}
+{{- define "iv.extraCAMount" -}}
+{{- if .Values.extraCA.configMap -}}
+- {name: extra-ca, mountPath: /etc/infinity-void/extra-ca, readOnly: true}
+{{- end }}
+{{- end }}
+{{- define "iv.extraCAVolume" -}}
+{{- with .Values.extraCA.configMap }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" .) }}{{ fail "extraCA.configMap must be the name of a ConfigMap, not the certificate itself" }}{{ end -}}
+- name: extra-ca
+  configMap: {name: {{ quote . }}, items: [{key: ca.crt, path: ca.crt}]}
+{{- end }}
+{{- end }}
+
 {{- define "iv.podSecurity" -}}
 automountServiceAccountToken: false
 enableServiceLinks: false # a release named "iv" would inject variables such as IV_VALKEY_PORT
@@ -180,6 +200,7 @@ spec:
             # Go adds this file to the public authorities in the image's /etc/ssl/certs.
             - {name: SSL_CERT_FILE, value: /etc/infinity-void/control-ca/ca.crt}
             {{- end }}
+            {{- with include "iv.extraCAEnv" .root }}{{ . | nindent 12 }}{{ end }}
             {{- with $own.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -198,6 +219,7 @@ spec:
             {{- if $v.ivcontrol.tls.ca }}
             - {name: control-ca, mountPath: /etc/infinity-void/control-ca, readOnly: true}
             {{- end }}
+            {{- with include "iv.extraCAMount" .root }}{{ . | nindent 12 }}{{ end }}
       volumes:
         # The last good config, for a container that restarts while ivcontrol is down.
         - {name: state, emptyDir: {}}
@@ -205,4 +227,5 @@ spec:
         - name: control-ca
           secret: {secretName: {{ include "iv.secretName" (dict "setting" "ivcontrol.tls.secretName" "name" $v.ivcontrol.tls.secretName) }}, items: [{key: ca.crt, path: ca.crt}]}
         {{- end }}
+        {{- with include "iv.extraCAVolume" .root }}{{ . | nindent 8 }}{{ end }}
 {{- end }}
