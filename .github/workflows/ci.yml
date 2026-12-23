@@ -46,11 +46,11 @@ jobs:
     runs-on: ubuntu-latest
     services:
       valkey:
-        # ECR Public mirror: Docker Hub rate-limits shared GitHub runners (429 on pull).
-        image: public.ecr.aws/valkey/valkey:8
+        # Google's mirror of Docker Hub: Docker Hub and ECR Public both limit shared GitHub runners.
+        image: mirror.gcr.io/valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
         ports: ["6379:6379"]
       postgres:
-        image: public.ecr.aws/docker/library/postgres:18
+        image: mirror.gcr.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
         ports: ["5432:5432"]
         env:
           POSTGRES_PASSWORD: test # throwaway database, gone after the job

@@ -41,7 +41,7 @@ The workflow publishes one image with all three programs, `ghcr.io/adarsh619/inf
 
 **After the first release,** make both packages public in their settings on GitHub. New packages start private, so until then nobody else can verify or install them.
 
-**Bump by hand:** Dependabot does not update the pinned digests of Trivy (`ci.yml`), the `kind` node image and clients (`test/kind`), kubeconform (`test/chart/chart_test.go`), the trial images in the chart's `values.yaml`, BuildKit and the SBOM generator (`release.yml`).
+**Bump by hand:** Dependabot does not update the pinned digests of Trivy, Valkey and Postgres (`ci.yml`), the `kind` node image and clients (`test/kind`), kubeconform (`test/chart/chart_test.go`), the trial images in the chart's `values.yaml`, BuildKit and the SBOM generator (`release.yml`).
 
 **If publishing fails,** it depends on how far it got:
 
