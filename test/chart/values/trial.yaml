@@ -1,0 +1,4 @@
+secrets: {pepper: iv-pepper, nodeKey: iv-node, database: iv-db, adminKeys: iv-admins}
+ivcontrol: {allowPlaintext: true}
+ratelimitd: {enabled: true}
+trial: {enabled: true}

@@ -1,0 +1,83 @@
+# Settings of the chart. values.schema.json rejects any that isn't listed here.
+
+image:
+  repository: ghcr.io/adarsh619/infinity-void
+  # Empty = the chart's appVersion. To use another tag, also set digest to "".
+  tag: ""
+  # The release workflow fills this in; a digest wins over the tag.
+  digest: ""
+
+# Names of Secrets that you create in the same namespace, never the secrets themselves.
+secrets:
+  pepper: "" # required; key IV_KEY_PEPPER
+  nodeKey: "" # required; key IV_NODE_KEY, an API key with the role "node"
+  database: "" # required; key IV_DATABASE_URL (with trial.enabled: POSTGRES_PASSWORD)
+  adminKeys: "" # required; key admin-keys.yaml
+  valkey: "" # optional; keys IV_VALKEY_PASSWORD and, if needed, IV_VALKEY_USERNAME
+
+valkey:
+  tls: false # connect to Valkey over TLS; its address is in the config documents
+
+gateway:
+  replicas: 2 # ignored with autoscaling
+  autoscaling:
+    # Decide at installation: switching it later is described in README.md.
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPU: 70 # percent of resources.requests.cpu
+  # Both must match `listen` and `metrics_listen` in the active gateway config. Port 8070 is taken (health).
+  port: 8080
+  metricsPort: 9090
+  service:
+    type: ClusterIP # serves port 80; the other types keep the client's address (externalTrafficPolicy: Local)
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+  extraEnv: []
+
+# The rate-limit service for Envoy.
+ratelimitd:
+  enabled: false
+  replicas: 2
+  # Both must match `grpc_listen` and `metrics_listen` in the active ratelimitd config.
+  port: 8081
+  metricsPort: 9091
+  # Who may call it, as NetworkPolicy peers. It has no authentication, so empty = nobody.
+  allowedFrom: []
+  service:
+    type: ClusterIP
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+  extraEnv: []
+
+# The control plane. Its API carries admin and node keys: set tls.secretName or allowPlaintext.
+ivcontrol:
+  replicas: 2
+  tls:
+    # A kubernetes.io/tls Secret for the name <release>-infinity-void-ivcontrol.<namespace>.svc
+    # (<release>-ivcontrol.<namespace>.svc if the release's name contains "infinity-void").
+    secretName: ""
+    ca: false # the Secret also has ca.crt, a private authority that the nodes must trust
+  allowPlaintext: false
+  # Who may call the API besides the gateway and ratelimitd, as NetworkPolicy peers.
+  allowedFrom: []
+  service:
+    type: ClusterIP
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+  extraEnv: []
+
+metrics:
+  allowedFrom: [] # who may read the metrics ports, as NetworkPolicy peers; empty = nobody
+
+# They need a network plugin that enforces them.
+networkPolicies:
+  enabled: true
+
+# One Valkey and one Postgres without persistent storage, to try the chart out. ALL DATA IS LOST when their pods end.
+trial:
+  enabled: false
+  valkey:
+    image: valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0
+  postgres:
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579

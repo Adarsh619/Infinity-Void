@@ -1,0 +1,8 @@
+{{- if .Values.ratelimitd.enabled -}}
+{{- $ctx := dict "root" $ "component" "ratelimitd" "portName" "grpc" -}}
+{{ include "iv.node" $ctx }}
+---
+{{ include "iv.service" (merge (dict "type" .Values.ratelimitd.service.type "port" .Values.ratelimitd.port "target" "grpc") $ctx) }}
+---
+{{ include "iv.budget" $ctx }}
+{{- end }}
