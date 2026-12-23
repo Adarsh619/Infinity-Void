@@ -37,7 +37,7 @@ The workflow publishes one image with all three programs, `ghcr.io/adarsh619/inf
 
 **Set up once** (done for `v0.1.0`): the owner creates the environment `release` with themselves as required reviewer, and a ruleset that protects `v*` tags. Without the environment, GitHub creates an unprotected one, and a pushed tag publishes without asking.
 
-**To release:** set `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml` through a pull request, then tag the merge commit and push the tag. Release one version at a time: a third tag cancels a second one that is still waiting.
+**To release:** through a pull request, set `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml`, the versions in the [Kubernetes guide](08-kubernetes.md) and in `test/chart/chart_test.go`, and add what users must change to the guide's [upgrade table](08-kubernetes.md#upgrade). Then tag the merge commit and push the tag. Release one version at a time: a third tag cancels a second one that is still waiting.
 
 **After a release,** check from a machine without a GHCR login that `helm pull` and `gh attestation verify` work. Both packages were public right after `v0.1.0`. A new package may start private: then make it public in its settings on GitHub.
 

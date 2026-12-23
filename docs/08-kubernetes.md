@@ -63,7 +63,7 @@ This installation keeps no data and sends admin keys unencrypted inside the clus
 4. Install the chart, with a throwaway Valkey and Postgres, and something to put behind the gateway:
 
    ```sh
-   helm install infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --version 0.1.0 \
+   helm install infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --version 0.2.0 \
      --set secrets.pepper=iv-pepper,secrets.nodeKey=iv-node-key,secrets.database=iv-database,secrets.adminKeys=iv-admin-keys \
      --set trial.enabled=true,ivcontrol.allowPlaintext=true
    kubectl create deployment echo --image=hashicorp/http-echo:1.0 --port=5678
@@ -128,7 +128,7 @@ The names here are for a release called `infinity-void`. For another release nam
 The release workflow signs the chart and the image, and the chart names the image by its digest. With the [GitHub CLI](https://cli.github.com), logged in, check the chart:
 
 ```sh
-gh attestation verify oci://ghcr.io/adarsh619/charts/infinity-void:0.1.0 --repo Adarsh619/Infinity-Void \
+gh attestation verify oci://ghcr.io/adarsh619/charts/infinity-void:0.2.0 --repo Adarsh619/Infinity-Void \
   --signer-workflow Adarsh619/Infinity-Void/.github/workflows/release.yml
 ```
 
@@ -230,7 +230,7 @@ extraCA: {configMap: iv-extra-ca}
 
 **For Postgres, the URL also needs `sslmode=verify-full`.** With `require`, the connection is encrypted, but nobody checks who answers, even with this setting.
 
-The gateway, `ratelimitd` and `ivcontrol` then trust these authorities besides the public ones, for every outgoing TLS connection. That includes the connection to `ivcontrol`. **Whoever can change this ConfigMap can pose as any of these servers,** so guard it like a Secret. This needs a chart newer than `0.1.0`.
+The gateway, `ratelimitd` and `ivcontrol` then trust these authorities besides the public ones, for every outgoing TLS connection. That includes the connection to `ivcontrol`. **Whoever can change this ConfigMap can pose as any of these servers,** so guard it like a Secret. This needs version `0.2.0` or later.
 
 ### Install
 
@@ -251,7 +251,7 @@ metrics:
 ```
 
 ```sh
-helm install infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --version 0.1.0 \
+helm install infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --version 0.2.0 \
   --values my-values.yaml
 ```
 
@@ -321,6 +321,12 @@ helm upgrade infinity-void oci://ghcr.io/adarsh619/charts/infinity-void --versio
 Use `--values`, not `--reuse-values`: a new chart may have settings that the old one didn't know, and then refuses to install.
 
 No request is lost: old pods finish their work while new ones take over. Behind a cloud load balancer there is [one exception](../deploy/helm/infinity-void/README.md#good-to-know).
+
+**What to change for a new version:**
+
+| To | Change |
+|---|---|
+| `0.2.0` | `extraEnv` no longer accepts `SSL_CERT_FILE` and `SSL_CERT_DIR`. If you used them for a private authority, use [`extraCA.configMap`](#private-certificate-authorities). The database schema is the same as in `0.1.0` |
 
 **To go back,** run `helm rollback infinity-void`. If `ivcontrol` then stops with "the database is newer", the schema had changed. Then:
 
