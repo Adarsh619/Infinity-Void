@@ -18,7 +18,7 @@ jobs:
           go-version-file: go.mod
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
-      - run: go vet -tags=integration,e2e,e2econtrol,chart ./... # compiles the e2e tests, which CI doesn't run
+      - run: go vet -tags=integration,e2e,e2econtrol,chart,kind ./... # compiles the e2e tests, which CI doesn't run
       - run: go test -race -cover ./...
       - run: bash .github/scripts/check-release_test.sh
       - run: bash .github/scripts/check-unpublished_test.sh
@@ -110,6 +110,33 @@ jobs:
           version: v4.3.3
           checksum-policy: required
       - run: go test -tags=chart ./test/chart/
+
+  # Installs the chart on a real cluster; test/kind/kind_test.go says what is tested.
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+          checksum-policy: required
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          install_only: true
+      - run: bash test/kind/setup.sh
+      - run: go test -count=1 -tags=kind -timeout 10m -v ./test/kind/
+      - if: failure() # setup.sh may have failed, or the test timed out
+        env:
+          KUBECONFIG: test/kind/.work/kubeconfig
+        run: |
+          kubectl get pods --all-namespaces --output=wide || true
+          kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -60 || true
+          kubectl logs --namespace iv --selector=app.kubernetes.io/name=infinity-void --prefix --tail=40 --max-log-requests=20 || true
 
   # Only read access and no secrets: the scanner must not be able to publish anything.
   image:

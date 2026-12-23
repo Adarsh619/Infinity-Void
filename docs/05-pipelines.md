@@ -18,6 +18,7 @@ Previous: [04 · Tech stack](04-tech-stack.md) · [Index](README.md) · Next: [0
 | Dependencies | Dependabot (gomod, actions, docker) | weekly update pull requests |
 | Release checks | `.github/scripts/*_test.sh` | fail on failure |
 | Helm chart | `go test -tags=chart ./test/chart/`: renders the chart in several variants and checks the objects; `helm lint`, `kubeconform` for Kubernetes 1.30 and 1.37 | fail on failure |
+| Kubernetes | `test/kind`: installs the chart on a 3-node `kind` cluster: first config, limits, key revocation, TLS, network rules, and no failed request during rolling updates, an `ivcontrol` outage and upgrades | fail on failure |
 | Image | builds `linux/amd64` and `linux/arm64`; Trivy scans the first, pinned by digest, in a job without secrets | fail on a HIGH or CRITICAL vulnerability that has a fix |
 
 All workflows set `permissions: contents: read` by default (least privilege) and pin actions by commit SHA.
@@ -40,7 +41,7 @@ The workflow publishes one image with all three programs, `ghcr.io/adarsh619/inf
 
 **After the first release,** make both packages public in their settings on GitHub. New packages start private, so until then nobody else can verify or install them.
 
-**Bump by hand:** Dependabot does not update the pinned digests of Trivy (`ci.yml`), kubeconform (`test/chart/chart_test.go`), the trial images in the chart's `values.yaml`, BuildKit and the SBOM generator (`release.yml`).
+**Bump by hand:** Dependabot does not update the pinned digests of Trivy (`ci.yml`), the `kind` node image and clients (`test/kind`), kubeconform (`test/chart/chart_test.go`), the trial images in the chart's `values.yaml`, BuildKit and the SBOM generator (`release.yml`).
 
 **If publishing fails,** it depends on how far it got:
 
