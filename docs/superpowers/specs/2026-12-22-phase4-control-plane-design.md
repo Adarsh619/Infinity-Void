@@ -1,6 +1,6 @@
 # Phase 4 design: control plane
 
-> Status: **done** except the first release (24 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
+> Status: **done**, released as `v0.1.0` (24 Dec 2026). It extends [02 · Architecture](../../02-architecture.md) §2, §5 and §8.
 > Roadmap row: "Control plane: Postgres, admin API, policy versions, push to gateways, Helm chart".
 
 ## Why

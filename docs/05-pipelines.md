@@ -35,11 +35,11 @@ The workflow publishes one image with all three programs, `ghcr.io/adarsh619/inf
    4. Attest both with GitHub artifact attestations. They are signed through Sigstore with GitHub's OIDC token, so there is no long-lived key and no separate `cosign` step. That reaches **SLSA Build L2**. **L3** needs a reusable workflow that keeps signing apart from the build (Phase 6). Attestations on free plans need a **public** repo.
    5. Create the GitHub Release, with the commands to verify and install.
 
-**Once, before the first release,** the owner creates the environment `release` with themselves as required reviewer, and a ruleset that protects `v*` tags. Without the environment, GitHub creates an unprotected one, and a pushed tag publishes without asking.
+**Set up once** (done for `v0.1.0`): the owner creates the environment `release` with themselves as required reviewer, and a ruleset that protects `v*` tags. Without the environment, GitHub creates an unprotected one, and a pushed tag publishes without asking.
 
 **To release:** set `version` and `appVersion` in `deploy/helm/infinity-void/Chart.yaml` through a pull request, then tag the merge commit and push the tag. Release one version at a time: a third tag cancels a second one that is still waiting.
 
-**After the first release,** make both packages public in their settings on GitHub. New packages start private, so until then nobody else can verify or install them.
+**After a release,** check from a machine without a GHCR login that `helm pull` and `gh attestation verify` work. Both packages were public right after `v0.1.0`. A new package may start private: then make it public in its settings on GitHub.
 
 **Bump by hand:** Dependabot does not update the pinned digests of Trivy, Valkey and Postgres (`ci.yml`), the `kind` node image and clients (`test/kind`), kubeconform (`test/chart/chart_test.go`), the trial images in the chart's `values.yaml`, BuildKit and the SBOM generator (`release.yml`).
 
