@@ -134,5 +134,7 @@ jobs:
           \`\`\`sh
           helm install infinity-void oci://$CHART --version $VERSION --values my-values.yaml
           \`\`\`
+
+          Upgrade: read [what to change](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/08-kubernetes.md#upgrade) first.
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes

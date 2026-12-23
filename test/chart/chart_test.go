@@ -679,7 +679,7 @@ func TestSettingsArrive(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"minimal", nil, "ghcr.io/adarsh619/infinity-void:0.1.0"},
+		{"minimal", nil, "ghcr.io/adarsh619/infinity-void:0.2.0"},
 		{"minimal", []string{"--set", "image.tag=dev"}, "ghcr.io/adarsh619/infinity-void:dev"},
 		{"full", nil, "registry.example.com/mirror/infinity-void@" + digest},
 	} {
