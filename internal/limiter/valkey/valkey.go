@@ -23,14 +23,20 @@ import (
 	"github.com/Adarsh619/infinity-void/internal/limiter"
 )
 
-//go:embed gcra.lua
-var gcraLua string
+var (
+	//go:embed gcra.lua
+	gcraLua string
+	//go:embed settle.lua
+	settleLua string
 
-// Store implements limiter.Limiter on Valkey (or any Redis-compatible server).
+	gcraScript   = redis.NewScript(gcraLua)
+	settleScript = redis.NewScript(settleLua)
+)
+
+// Store implements limiter.Store on Valkey (or any Redis-compatible server).
 type Store struct {
 	client  *redis.Client
 	timeout time.Duration
-	script  *redis.Script
 	slots   chan struct{}             // one per call in progress
 	late    atomic.Pointer[lateError] // of the latest finished call; nil = it worked
 }
@@ -117,11 +123,11 @@ const (
 	lateErrorAge = time.Minute
 )
 
-// New returns a Store. Every Allow call waits at most timeout for the answer.
+// New returns a Store. Every call waits at most timeout for the answer.
 // The client must have ContextTimeoutEnabled set (use NewClient).
 func New(c *redis.Client, timeout time.Duration) *Store {
 	return &Store{
-		client: c, timeout: timeout, script: redis.NewScript(gcraLua),
+		client: c, timeout: timeout,
 		// A small multiple of the connections. With a long queue, an overloaded
 		// server would spend its time on calls whose callers have left.
 		slots: make(chan struct{}, 3*c.Options().PoolSize),
@@ -132,7 +138,7 @@ func New(c *redis.Client, timeout time.Duration) *Store {
 // itself goes on after that: a new connection needs several round trips for
 // TLS, login and the script. Cut off at a few milliseconds, a connection to a
 // distant server would never be finished, and each timeout would cost one.
-func (s *Store) run(ctx context.Context, key string, args ...any) ([]int64, error) {
+func (s *Store) run(ctx context.Context, script *redis.Script, key string, args ...any) ([]int64, error) {
 	select {
 	case s.slots <- struct{}{}:
 	default:
@@ -147,7 +153,7 @@ func (s *Store) run(ctx context.Context, key string, args ...any) ([]int64, erro
 		defer func() { <-s.slots }()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 		defer cancel()
-		res, err := s.script.Run(ctx, s.client, []string{key}, args...).Int64Slice()
+		res, err := script.Run(ctx, s.client, []string{key}, args...).Int64Slice()
 		if err != nil {
 			s.late.Store(&lateError{err, time.Now()})
 		} else if s.late.Load() != nil {
@@ -184,9 +190,7 @@ func (s *Store) Allow(ctx context.Context, key string, p limiter.Policy, cost in
 		return limiter.Decision{}, err
 	}
 	t := p.EmissionInterval()
-	// The {…} hash tag pins each bucket to one cluster slot.
-	k := fmt.Sprintf("iv:{%s:%s}", p.Name, key)
-	res, err := s.run(ctx, k, t, t*p.Burst, limiter.NormalizeCost(p, cost))
+	res, err := s.run(ctx, gcraScript, bucketKey(p, key), t, t*p.Burst, limiter.NormalizeCost(p, cost))
 	if err != nil {
 		return limiter.Decision{}, fmt.Errorf("valkey gcra: %w", err)
 	}
@@ -200,4 +204,25 @@ func (s *Store) Allow(ctx context.Context, key string, p limiter.Policy, cost in
 		RetryAfter: time.Duration(res[2]) * time.Microsecond,
 		ResetAfter: time.Duration(res[3]) * time.Microsecond,
 	}, nil
+}
+
+// Settle implements limiter.Store. Like Allow, a call that timed out may still
+// be counted.
+func (s *Store) Settle(ctx context.Context, key string, p limiter.Policy, delta int64) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if delta == 0 {
+		return nil
+	}
+	shift, maxDebt := limiter.SettleShift(p, delta)
+	if _, err := s.run(ctx, settleScript, bucketKey(p, key), shift, maxDebt); err != nil {
+		return fmt.Errorf("valkey settle: %w", err)
+	}
+	return nil
+}
+
+// bucketKey names a bucket. The {…} hash tag pins it to one cluster slot.
+func bucketKey(p limiter.Policy, key string) string {
+	return fmt.Sprintf("iv:{%s:%s}", p.Name, key)
 }

@@ -148,6 +148,10 @@ func (failingLimiter) Allow(context.Context, string, limiter.Policy, int64) (lim
 	return limiter.Decision{}, errors.New("store down")
 }
 
+func (failingLimiter) Settle(context.Context, string, limiter.Policy, int64) error {
+	return errors.New("store down")
+}
+
 func TestLimiterErrorFailsOpenViaTiered(t *testing.T) {
 	a, _ := upstream(t, "A")
 	tiered := &limiter.Tiered{Local: local.New(nil), Global: failingLimiter{}}

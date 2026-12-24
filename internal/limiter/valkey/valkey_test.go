@@ -2,7 +2,10 @@ package valkey
 
 import (
 	"context"
+	"math"
+	"math/rand/v2"
 	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +135,7 @@ func TestValkeyStoreHangs(t *testing.T) {
 	}
 }
 
-var _ limiter.Limiter = (*Store)(nil)
+var _ limiter.Store = (*Store)(nil)
 
 // The Lua script must make exactly the decisions limiter.GCRA makes, and its
 // key TTL must equal ResetAfter (to the ms the PX option can express).
@@ -211,5 +214,139 @@ func TestDialErrorTimeoutVersusCancel(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: reported %d times, want %d", name, got, tc.want)
 		}
+	}
+}
+
+// settleAndCheck is shared with the integration test.
+func settleAndCheck(t *testing.T, s *Store, key string) {
+	t.Helper()
+	ctx := t.Context()
+	left := func(want int64) {
+		t.Helper()
+		if d, err := s.Allow(ctx, key, slow, want); err != nil || !d.Allowed || d.Remaining != 0 {
+			t.Fatalf("taking the last %d: %+v, %v", want, d, err)
+		}
+	}
+	settle := func(delta int64) {
+		t.Helper()
+		if err := s.Settle(ctx, key, slow, delta); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left(10)
+	settle(-7)
+	left(7)
+	settle(20)
+	d, err := s.Allow(ctx, key, slow, 1)
+	// 21 hours, less the time that has passed on a real server.
+	if err != nil || d.Allowed || d.RetryAfter > 21*time.Hour || d.RetryAfter < 21*time.Hour-time.Minute {
+		t.Fatalf("in debt: %+v, %v, want denied for 21 T", d, err)
+	}
+	settle(-1000)
+	left(10)
+}
+
+func TestSettle(t *testing.T) {
+	s, _ := newStore(t)
+	settleAndCheck(t, s, "k")
+	if err := s.Settle(t.Context(), "k", limiter.Policy{Name: "bad"}, 1); err == nil {
+		t.Error("invalid policy: want error")
+	}
+}
+
+func TestSettleDebt(t *testing.T) {
+	s, mr := newStore(t)
+	p, now := limiter.Policy{Name: "p", Rate: 10, Period: time.Second, Burst: 10}, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	mr.SetTime(now)
+	_, _ = s.Allow(t.Context(), "k", p, 10)
+	if err := s.Settle(t.Context(), "k", p, 20); err != nil {
+		t.Fatal(err)
+	}
+	if ttl := mr.TTL("iv:{p:k}"); ttl != 3*time.Second {
+		t.Errorf("TTL = %v, want 3s", ttl)
+	}
+	d, err := s.Allow(t.Context(), "k", p, 1)
+	if err != nil || d.Allowed || d.RetryAfter != 2100*time.Millisecond {
+		t.Fatalf("in debt: %+v, %v, want denied for 21 T", d, err)
+	}
+	mr.SetTime(now.Add(d.RetryAfter))
+	if d, err := s.Allow(t.Context(), "k", p, 1); err != nil || !d.Allowed {
+		t.Fatalf("after RetryAfter: %+v, %v", d, err)
+	}
+}
+
+func TestSettleUnknownKey(t *testing.T) {
+	s, mr := newStore(t)
+	if err := s.Settle(t.Context(), "k", slow, -7); err != nil {
+		t.Fatal(err)
+	}
+	if mr.Exists("iv:{p:k}") {
+		t.Error("a refund created a key")
+	}
+	_, _ = s.Allow(t.Context(), "k", slow, 5)
+	_ = s.Settle(t.Context(), "k", slow, -5)
+	mr.FastForward(time.Millisecond)
+	if mr.Exists("iv:{p:k}") {
+		t.Error("a bucket that is full again was kept")
+	}
+}
+
+// Settling must leave the same state in Lua as limiter.SettleTAT does in Go.
+func TestValkeySettleMatchesGo(t *testing.T) {
+	s, mr := newStore(t)
+	p := limiter.Policy{Name: "p", Rate: 1000, Period: time.Second, Burst: 50}
+	now := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	const seed = 5
+	rnd := rand.New(rand.NewPCG(seed, seed))
+	for seq := range 1000 {
+		key, tat := strconv.Itoa(seq), int64(0)
+		for step := range 6 {
+			now = now.Add(time.Duration(rnd.Int64N(20_000)) * time.Microsecond)
+			mr.SetTime(now)
+			if rnd.IntN(2) == 0 {
+				cost := rnd.Int64N(60)
+				got, err := s.Allow(t.Context(), key, p, cost)
+				want, next := limiter.GCRA(tat, now.UnixMicro(), p, cost)
+				if err != nil || got != want {
+					t.Fatalf("sequence %d, step %d: lua %+v (%v) != go %+v", seq, step, got, err, want)
+				}
+				tat = next
+				continue
+			}
+			delta := rnd.Int64N(200) - 100
+			switch rnd.IntN(20) {
+			case 0:
+				delta = math.MaxInt64
+			case 1:
+				delta = math.MinInt64
+			}
+			if err := s.Settle(t.Context(), key, p, delta); err != nil {
+				t.Fatal(err)
+			}
+			if delta == 0 {
+				continue
+			}
+			tat = limiter.SettleTAT(tat, now.UnixMicro(), p, delta)
+			// No key, or a TAT in the past, is a full bucket: the same as now.
+			stored := now.UnixMicro()
+			if v, err := mr.Get("iv:{p:" + key + "}"); err == nil {
+				n, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					t.Fatalf("delta %d: lua stored %q", delta, v)
+				}
+				stored = max(stored, n)
+			}
+			if stored != tat {
+				t.Fatalf("sequence %d, step %d, delta %d: lua stored %d, go %d", seq, step, delta, stored, tat)
+			}
+		}
+	}
+}
+
+func TestSettleStoreDown(t *testing.T) {
+	s, mr := newStore(t)
+	mr.Close()
+	if err := s.Settle(t.Context(), "k", slow, 5); err == nil {
+		t.Error("store down: want error")
 	}
 }

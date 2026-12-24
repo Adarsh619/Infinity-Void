@@ -120,7 +120,7 @@ func TestLocalInvalidPolicy(t *testing.T) {
 	}
 }
 
-var _ limiter.Limiter = (*Local)(nil) // compile-time interface check
+var _ limiter.Store = (*Local)(nil) // compile-time interface check
 
 func TestSweepEvery(t *testing.T) {
 	l := New(nil)
@@ -149,5 +149,72 @@ func TestSweepEvery(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("SweepEvery did not stop with its context")
+	}
+}
+
+func TestSettleDebt(t *testing.T) {
+	clock := newFakeClock()
+	l, ctx, p := New(clock.Now), t.Context(), policy(10) // T = 100ms
+	if d, _ := l.Allow(ctx, "k", p, 10); !d.Allowed {
+		t.Fatal("burst denied")
+	}
+	if err := l.Settle(ctx, "k", p, 20); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := l.Allow(ctx, "k", p, 1)
+	if d.Allowed || d.RetryAfter != 2100*time.Millisecond {
+		t.Fatalf("in debt: %+v, want denied for 21 T", d)
+	}
+	clock.Advance(d.RetryAfter)
+	if d, _ := l.Allow(ctx, "k", p, 1); !d.Allowed {
+		t.Fatalf("after RetryAfter: %+v", d)
+	}
+}
+
+func TestSettleRefund(t *testing.T) {
+	l, ctx, p := New(newFakeClock().Now), t.Context(), policy(10)
+	_, _ = l.Allow(ctx, "k", p, 10)
+	if err := l.Settle(ctx, "k", p, -7); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := l.Allow(ctx, "k", p, 7); !d.Allowed || d.Remaining != 0 {
+		t.Fatalf("7 after a refund of 7: %+v", d)
+	}
+	if d, _ := l.Allow(ctx, "k", p, 1); d.Allowed {
+		t.Fatal("an 8th passed")
+	}
+}
+
+// Keys must not pile up in memory because of refunds.
+func TestSettleUnknownKey(t *testing.T) {
+	l, ctx, p := New(newFakeClock().Now), t.Context(), policy(10)
+	_ = l.Settle(ctx, "k", p, -7)
+	if l.Len() != 0 {
+		t.Error("a refund created a key")
+	}
+	_, _ = l.Allow(ctx, "k", p, 5)
+	_ = l.Settle(ctx, "k", p, -5)
+	if l.Len() != 0 {
+		t.Error("a bucket that is full again was kept")
+	}
+	if err := l.Settle(ctx, "k", limiter.Policy{Name: "bad"}, 1); err == nil {
+		t.Error("invalid policy: want error")
+	}
+}
+
+func TestSettleConcurrent(t *testing.T) {
+	l, p := New(newFakeClock().Now), policy(1000) // frozen clock: no refill
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() {
+			if d, err := l.Allow(t.Context(), "hot", p, 3); err != nil || !d.Allowed {
+				t.Errorf("allowed=%v err=%v", d.Allowed, err)
+			}
+			_ = l.Settle(t.Context(), "hot", p, 2)
+		})
+	}
+	wg.Wait()
+	if d, _ := l.Allow(t.Context(), "hot", p, 1); d.Remaining != 499 {
+		t.Fatalf("Remaining = %d, want 499 after 100 x 5 and 1", d.Remaining)
 	}
 }

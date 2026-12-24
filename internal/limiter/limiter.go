@@ -29,7 +29,7 @@ type Policy struct {
 // (":" "}" NUL would collide) and IETF Structured Field strings.
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
-// maxSpanMicros bounds T*(Burst+1) so Decision durations fit int64 ns
+// maxSpanMicros bounds T*(Burst+1), and the debt Settle can leave, so Decision durations fit int64 ns
 // (MaxInt64/1000 µs) with headroom, and every TAT the Lua script stores
 // stays below 2^53 µs (exact in float64). Deny-path intermediates at the
 // extreme can exceed 2^53, costing at most ~1µs of RetryAfter precision.
@@ -75,4 +75,11 @@ type Decision struct {
 // cost is the request's weight; values <= 0 count as 1.
 type Limiter interface {
 	Allow(ctx context.Context, key string, p Policy, cost int64) (Decision, error)
+}
+
+// Store is one stage of the limiter: it can also correct an earlier charge.
+type Store interface {
+	Limiter
+	// Settle charges delta more, also beyond the burst, or refunds -delta.
+	Settle(ctx context.Context, key string, p Policy, delta int64) error
 }

@@ -1,6 +1,7 @@
 package limiter
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,32 @@ func TestGCRADeniedResetAfter(t *testing.T) {
 func TestGCRARemainingWithCost(t *testing.T) {
 	if d, _ := GCRA(0, start, testPolicy, 3); !d.Allowed || d.Remaining != 7 {
 		t.Fatalf("cost 3: Allowed=%v Remaining=%d, want true 7", d.Allowed, d.Remaining)
+	}
+}
+
+func TestSettleTAT(t *testing.T) {
+	p := Policy{Name: "p", Rate: 1000, Period: time.Second, Burst: 10} // T = 1ms
+	const T = 1000
+	for name, tc := range map[string]struct{ tat, delta, want int64 }{
+		"charge a new key":             {0, 3, start + 3*T},
+		"charge a used key":            {start + 2*T, 3, start + 5*T},
+		"charge beyond the burst":      {start + 10*T, 20, start + 30*T},
+		"refund":                       {start + 10*T, -7, start + 3*T},
+		"refund more than is owed":     {start + 2*T, -7, start},
+		"refund a full bucket":         {start - 5*T, -7, start},
+		"nothing":                      {start + 2*T, 0, start + 2*T},
+		"huge charge":                  {start + 2*T, math.MaxInt64, start + maxSpanMicros},
+		"huge charge on a huge debt":   {start + maxSpanMicros, math.MaxInt64, start + maxSpanMicros},
+		"huge refund":                  {start + 2*T, math.MinInt64, start},
+		"huge refund on a huge charge": {start + maxSpanMicros, math.MinInt64, start},
+	} {
+		if got := SettleTAT(tc.tat, start, p, tc.delta); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got-start, tc.want-start)
+		}
+	}
+	// The largest debt must still give a sane decision.
+	d, _ := GCRA(start+maxSpanMicros, start, p, 1)
+	if d.Allowed || d.RetryAfter <= 0 || d.ResetAfter <= 0 {
+		t.Errorf("with the largest debt: %+v", d)
 	}
 }
