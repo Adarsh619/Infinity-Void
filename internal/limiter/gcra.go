@@ -36,6 +36,25 @@ func GCRA(tat, now int64, p Policy, cost int64) (Decision, int64) {
 	}, newTAT
 }
 
+// SettleTAT is the math behind Settle: the TAT to store after charging delta
+// more, or refunding -delta. A charge may go beyond the burst; the key is then
+// in debt. A refund never makes a bucket fuller than full, so the result is
+// never before now. p must be valid (see Policy.Validate).
+func SettleTAT(tat, now int64, p Policy, delta int64) int64 {
+	shift, maxDebt := SettleShift(p, delta)
+	return max(now, min(max(tat, now)+shift, now+maxDebt))
+}
+
+// SettleShift returns how far delta moves the TAT, and the largest debt, both
+// in microseconds. delta is capped so that T*delta cannot overflow int64; the
+// cap is still enough to reach the largest debt, or to refund it. Every store
+// must apply both.
+func SettleShift(p Policy, delta int64) (shift, maxDebt int64) {
+	t := p.EmissionInterval()
+	most := maxSpanMicros/t + 1
+	return t * min(max(delta, -most), most), maxSpanMicros
+}
+
 func micros(us int64) time.Duration { return time.Duration(us) * time.Microsecond }
 
 // NormalizeCost maps cost into [1, Burst+1]: values <= 0 count as 1, and

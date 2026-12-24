@@ -101,7 +101,8 @@ A client only changes its base URL and its key: `https://gateway/anthropic` for 
     - Output limit: `max_tokens` (Anthropic); `max_completion_tokens`, else `max_tokens` (Chat Completions), times `n`; `max_output_tokens` (Responses). If it is missing, `reserve_output` counts.
 9. **The reservation is never more than the burst.** So a request that is larger than the burst passes when the bucket is full, and the rest is charged afterwards. Otherwise it could never pass.
 10. **Order:** the request limit first, then the token limit. A denial by either is a 429 with `Retry-After`. The rate-limit headers describe the policy that denied, or the request policy if the request passes.
-11. **A denied request costs no tokens,** on this node either. Today a denial by Valkey still leaves the charge in the node's own bucket. For a cost of 1 that is wanted, because it slows a flood down. For a cost of 5,000, a few retries would lock the node for minutes.
+11. **A denied request costs no tokens** in Valkey, and 1 in the node's own bucket, whatever it asked for. Today a denial by Valkey leaves the whole charge there. For a cost of 1 that is wanted, because it slows a flood down. For a cost of 5,000, a few retries would lock the node for minutes.
+    - Exception: with `fail_open: false`, a request refused because Valkey answered after `store_timeout` may still have been counted there. The gateway can't tell, and a blind refund could erase the charges of others.
 12. **`shadow: true`** on `tokens` counts denials without enforcing them, as elsewhere.
 
 ### Settle

@@ -56,6 +56,25 @@ func (l *Local) Allow(_ context.Context, key string, p limiter.Policy, cost int6
 	return d, nil
 }
 
+// Settle implements limiter.Store.
+func (l *Local) Settle(_ context.Context, key string, p limiter.Policy, delta int64) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	k := p.Name + "\x00" + key
+	s := l.shardFor(k)
+	now := l.now().UnixMicro()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tat := limiter.SettleTAT(s.tats[k], now, p, delta); tat > now {
+		s.tats[k] = tat
+	} else {
+		delete(s.tats, k) // full again, so like an unseen key
+	}
+	return nil
+}
+
 // Sweep removes keys whose bucket is full again (tat <= now) and returns
 // how many it removed. Such keys behave exactly like unseen keys.
 func (l *Local) Sweep() int {

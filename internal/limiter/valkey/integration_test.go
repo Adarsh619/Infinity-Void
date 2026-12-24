@@ -50,6 +50,7 @@ func TestValkeyLeastPrivilege(t *testing.T) {
 	c := NewClient(addr, Auth{Username: user, Password: "pw"}, nil)
 	t.Cleanup(func() { _ = c.Close() })
 	burstThenDeny(t, New(c, time.Second), user)
+	settleAndCheck(t, New(c, time.Second), user+"-settle")
 	if err := c.Get(ctx, "other").Err(); err == nil || !strings.Contains(err.Error(), "NOPERM") {
 		t.Errorf("reading another key: %v, want NOPERM", err)
 	}

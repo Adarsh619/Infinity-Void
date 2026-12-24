@@ -70,7 +70,7 @@
   - `TestSettleRefund`: after `Allow` 10 and `Settle` −7, exactly 7 more pass.
   - `TestSettleUnknownKey`: a refund for a key that no longer exists creates nothing.
   - `TestValkeySettleMatchesGo`: 1,000 random sequences of `Allow` and `Settle` give the same results in Go and Lua, as `TestValkeyMatchesGo` does for `Allow`.
-  - `TestTieredDeniedReservation`: a global denial at cost 5 leaves the local bucket unchanged; at cost 1 it stays charged (B11).
+  - `TestTieredDeniedReservation`: after a global denial the local bucket is charged 1, at cost 1 and at cost 5 (B11).
   - `TestTieredSettle`: with a known decision, both stages get `actual − reserved`. With `Remaining: -1`, the global stage gets `actual` (B19). An error of the global stage reaches `OnStoreError` and the caller; the local stage is settled anyway.
   - Integration: `TestValkeyLeastPrivilege` also settles, with the user from doc 06.
 - [ ] **Step 2:** Run `go test ./internal/limiter/...`. Expected: FAIL (`Settle` undefined).
