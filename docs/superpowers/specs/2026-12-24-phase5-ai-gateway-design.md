@@ -32,6 +32,7 @@ Checked on 24 Dec 2026.
 | Fact | Source |
 |---|---|
 | Anthropic: `usage` has `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and `output_tokens`. `input_tokens` **excludes** cached tokens | [Rate limits](https://platform.claude.com/docs/en/api/rate-limits) |
+| Anthropic: with compaction, the advisor tool or server-side fallback, the top level of `usage` **leaves out** billed tokens. The sum over `usage.iterations` has them all | [Compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-threshold), [advisor](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool), [fallback](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/pricing) |
 | Anthropic streams: `message_start` has the input side; `message_delta` has **cumulative** numbers, possibly with the input side again. New event types may appear | [Streaming](https://platform.claude.com/docs/en/build-with-claude/streaming) |
 | OpenAI Chat Completions: `prompt_tokens` **includes** `prompt_tokens_details.cached_tokens`. A stream has usage only with `stream_options.include_usage`, in one extra chunk whose `choices` is empty. It is missing if the stream is interrupted | [API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
 | OpenAI Responses: `usage` has `input_tokens`, `input_tokens_details.cached_tokens` and `.cache_write_tokens`, and `output_tokens`. A stream has it in `response.completed`, `response.incomplete` or `response.failed` | [`openai-go`](https://github.com/openai/openai-go/blob/main/responses/response.go) |
@@ -92,12 +93,12 @@ A client only changes its base URL and its key: `https://gateway/anthropic` for 
     - Only variables with this prefix can be named. Otherwise someone who may change the config could send `IV_KEY_PEPPER` to an upstream of their choice.
     - The upstream of an AI route must use `https`, except on loopback or with `allow_plaintext: true`, for the same reason.
     - A missing key refuses the config, and names the variable.
-7. **The body** is read completely, up to `max_body`, before the request is forwarded: the gateway needs `stream`, the output limit and the size. A body that isn't a JSON object gets 400 `bad_request_body`.
+7. **The body** is read completely, up to `max_body`, before the request is forwarded: the gateway needs `stream`, the output limit and the size. A body that isn't a JSON object gets 400 `bad_request_body`. So does one that has a field the gateway reads twice, or in another case (`Background`): the provider might use the other value.
 
 ### Reserve
 
 8. **The estimate** is `input weight × estimated input + output weight × min(the request's output limit, reserve_output)`.
-    - Estimated input: the bytes of all text in the body, divided by 4. Base64 data (images, files) counts as 1,600 tokens per item instead of by size: by size, one screenshot would look like a book.
+    - Estimated input: the bytes of all text, names and numbers in the body, divided by 4. Base64 data (images, files) counts as 1,600 tokens per item instead of by size: by size, one screenshot would look like a book.
     - Output limit: `max_tokens` (Anthropic); `max_completion_tokens`, else `max_tokens` (Chat Completions), times `n`; `max_output_tokens` (Responses). If it is missing, `reserve_output` counts.
 9. **The reservation is never more than the burst.** So a request that is larger than the burst passes when the bucket is full, and the rest is charged afterwards. Otherwise it could never pass.
 10. **Order:** the request limit first, then the token limit. A denial by either is a 429 with `Retry-After`. The rate-limit headers describe the policy that denied, or the request policy if the request passes.
@@ -108,7 +109,7 @@ A client only changes its base URL and its key: `https://gateway/anthropic` for 
 ### Settle
 
 13. **After the answer, the difference is charged or refunded.** The actual cost is the weighted sum of the four token kinds from the provider's `usage`.
-14. **Kinds are normalised,** because the providers count differently:
+14. **Kinds are normalised,** because the providers count differently. For Anthropic, each kind is the sum over `iterations` if that is larger:
 
     | Kind | Anthropic | OpenAI |
     |---|---|---|
@@ -120,6 +121,7 @@ A client only changes its base URL and its key: `https://gateway/anthropic` for 
 15. **A charge always succeeds,** also beyond the burst. The bucket is then in debt, and later requests wait until it has refilled.
 16. **A refund never gives more than was taken:** the bucket can't become fuller than full.
 17. **An answer that ends without usage** (the client left, the provider broke off) costs its input plus the larger of the reserved output and the output seen so far. A model can think for minutes without sending a byte, so the output seen alone would undercount.
+    - Known limit: OpenAI reports the input only at the end. If a caller leaves early, content that the provider has stored (`previous_response_id`, `conversation`, file IDs) isn't in the estimate and so isn't charged.
 18. **An error status from the provider** (not 2xx) refunds everything. Providers don't bill these.
 19. **If the reservation may not have been counted in Valkey** (it failed open), the full cost is charged. At worst the reservation counts twice.
 20. **Settling never delays or changes the answer.** The client has every byte before it starts. If it fails, a metric counts it, and the reservation stays.
@@ -164,4 +166,4 @@ A client only changes its base URL and its key: `https://gateway/anthropic` for 
 | A caller goes around the limit | Only measured endpoints (B3); an interrupted answer costs its reservation (B17) |
 | A caller hangs up early to pay less | B17. The provider may still bill more than the reservation |
 | Large bodies fill the memory | `max_body`, and the token check needs a valid key first. The request limit bounds how many are read at once per key |
-| A huge or hostile answer | The gateway parses at most one event or 4 MiB; beyond that it settles by estimate |
+| A huge or hostile answer | The gateway parses at most one event or 4 MiB. Of a larger one it reads the usage from the last 64 KiB, or else settles by estimate |

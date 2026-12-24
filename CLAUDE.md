@@ -120,7 +120,7 @@ The control plane (`cmd/ivcontrol`, `internal/control`) is optional: the gateway
 - **Ports in process tests** come from `internal/testport`, never from `:0` and closing it: the OS may hand that port out again.
 - **Config is stored as whole YAML documents,** validated with the gateway's own loaders, not as tables of routes and limits.
 
-Fuzz targets (`Fuzz*` in config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s ./internal/<pkg>/`. Crashers go under `testdata/fuzz/` as regression seeds.
+Fuzz targets (`Fuzz*` in ai, config, keystore, gateway, headers, rls) run in CI's `fuzz` job, 20s each, and `fuzz-ok` sums them up as one check. A new target must be added to the matrix in `ci.yml`: `go test -run='^$' -fuzz='^FuzzX$' -fuzztime=20s -fuzzminimizetime=100x ./internal/<pkg>/` (without the last flag, minimizing long inputs can use up the 20s). Crashers go under `testdata/fuzz/` as regression seeds.
 
 Releases (`.github/workflows/release.yml`, steps in `docs/05-pipelines.md`): a `v*` tag publishes the image and the chart to GHCR, after the owner approves the run. The ruleset `protect-release-tags` keeps tags from being moved or deleted. The next release needs a new `version` and `appVersion` first.
 
