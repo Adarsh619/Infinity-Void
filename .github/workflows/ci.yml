@@ -81,6 +81,8 @@ jobs:
           - { target: FuzzRLSConfigLoad, pkg: ./internal/rls/ }
           - { target: FuzzMatch, pkg: ./internal/rls/ }
           - { target: FuzzLenientCodec, pkg: ./internal/rls/ }
+          - { target: FuzzReader, pkg: ./internal/ai/ }
+          - { target: FuzzParseRequest, pkg: ./internal/ai/ }
     name: fuzz (${{ matrix.target }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +90,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false # GOCACHE also holds the fuzz corpus; don't let it grow in the cache
-      - run: go test -run='^$' -fuzz='^${{ matrix.target }}$' -fuzztime=20s ${{ matrix.pkg }}
+      - run: go test -run='^$' -fuzz='^${{ matrix.target }}$' -fuzztime=20s -fuzzminimizetime=100x ${{ matrix.pkg }}
 
   # One stable name for the ruleset to require, however many targets exist.
   fuzz-ok:

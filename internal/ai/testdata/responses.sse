@@ -1,0 +1,45 @@
+event: response.created
+data: {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "status": "in_progress", "model": "gpt-5.5", "output": [], "usage": null}}
+
+event: response.reasoning_summary_text.delta
+data: {"type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "sequence_number": 1, "delta": "Thinking about limits."}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 2, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 3, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 4, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 5, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 6, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 7, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 8, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 9, "delta": "Rate limits protect a service ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 10, "delta": "– that's all. ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 11, "delta": "– that's all. ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 12, "delta": "– that's all. ", "logprobs": []}
+
+event: response.output_text.delta
+data: {"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "sequence_number": 13, "delta": "– that's all. ", "logprobs": []}
+
+event: response.completed
+data: {"type": "response.completed", "sequence_number": 99, "response": {"id": "resp_1", "object": "response", "status": "completed", "model": "gpt-5.5", "output": [], "usage": {"input_tokens": 1050, "input_tokens_details": {"cached_tokens": 900, "cache_write_tokens": 50}, "output_tokens": 200, "output_tokens_details": {"reasoning_tokens": 40}, "total_tokens": 1250}}}
+

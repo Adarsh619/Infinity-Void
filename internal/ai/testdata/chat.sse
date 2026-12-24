@@ -1,0 +1,34 @@
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "Rate limits protect a service "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "– that's all. "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "– that's all. "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "– that's all. "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"content": "– that's all. "}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"city\":\"Oslo\"}"}}]}, "finish_reason": null}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": null}
+
+data: {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1798070400, "model": "gpt-5.5", "choices": [], "usage": {"prompt_tokens": 1050, "completion_tokens": 200, "total_tokens": 1250, "prompt_tokens_details": {"cached_tokens": 900, "cache_write_tokens": 50, "audio_tokens": 0}, "completion_tokens_details": {"reasoning_tokens": 40}}}
+
+data: [DONE]
+
